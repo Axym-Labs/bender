@@ -10,11 +10,11 @@ regression once the other parts are known:
     creases     all n_j, c_j together, given which side of every crease each point is on   Block.turn
     subspaces   given where on the folded sheet each point lies                            Block.update
 
-The block has a set number of folds. A round:
- 1. adds up to d folds, one per start direction (Block.starts)
- 2. turns all creases of the block; as often as the search budget says: more compute, better folds
- 3. re-estimates both subspaces. PCA's choice, the top d principal directions for the normals, is only
-    where they start; without folds they stay there
+The block has a set number of folds. All of them start at once, roughly placed from the third moments of the
+data (Block.starts); then the regressions alternate. The search budget is the number of steps: in each, all
+creases are turned and all shifts refitted, and in every fourth both subspaces are re-estimated. PCA's
+choice, the top d principal directions for the normals, is only where the subspaces start; without folds they
+stay there.
 """
 import torch
 
@@ -54,15 +54,15 @@ class Block:
         W = torch.cholesky_solve(gram(Z, self.Y), self.root).float(); self.Z, self.line, self.S = Z, W[:self.d + 1], W[self.d + 1:]
         self.left = self.Y - Z @ W; self.loss = float((self.left.double() ** 2).sum()); return self
 
-    def starts(self, m):
-        """m <= d rough new creases. Directions: a fold leaves moments shift x normal x normal in what the block
-        has not explained; the eigenvectors of their squares, strongest first. Offsets: where the hinge explains
-        most of it beyond a straight line."""
-        T, E, d = self.T, self.left, self.d; M = 0
+    def starts(self, m, seed=0):
+        """m rough creases. Directions: a fold leaves moments shift x normal x normal in the data; directions are
+        drawn at random with the squares of these moments as covariance, so more of them where the moments are
+        large. Offsets: where the hinge explains most beyond a straight line."""
+        T, E, d, g = self.T, self.left, self.d, torch.Generator(device=dev).manual_seed(seed); M = 0
         for i in range(0, len(T), 5000):
             t = T[i:i + 5000]; M = M + (t[:, :, None] * t[:, None, :]).reshape(len(t), d * d).T @ E[i:i + 5000]
-        M = M.reshape(d, -1).double(); n = torch.linalg.eigh(M @ M.T)[1].flip(1)[:, :m].T.float(); F = torch.cat([self.one, T], 1)
-        s, Fi, best = T @ n.T, torch.linalg.solve(gram(F, F), F.T.double()).float(), []; grid = torch.linspace(-1.4, 1.4, 15, device=dev)
+        M = M.reshape(d, -1).double(); lam, U = torch.linalg.eigh(M @ M.T); n = (torch.randn(m, d, generator=g, dtype=torch.float64, device=dev) * lam.clamp(min=0).sqrt()) @ U.T
+        n = (n / n.norm(dim=1, keepdim=True)).float(); F = torch.cat([self.one, T], 1); Fi = torch.linalg.solve(gram(F, F), F.T.double()).float(); s, best = T @ n.T, []; grid = torch.linspace(-1.4, 1.4, 15, device=dev)
         for c in grid:
             h = torch.relu(s - c); h = h - F @ (Fi @ h); best.append(((E.T @ h) ** 2).sum(0) / (h ** 2).sum(0).clamp(min=1e-4 * len(T)))
         return n, grid[torch.stack(best).argmax(0)]
@@ -127,22 +127,19 @@ class Block:
         K = (unfold(A, Y) - m) @ B @ B.T + m; return float((((K[:, :self.d] - A) ** 2).sum() + ((K[:, self.d:] + bend(K[:, :self.d]) - Y) ** 2).sum()) / ((X - X.mean(0)) ** 2).sum())
 
 
-def peel_block(X, folds, d, budget=2, updates=1, normal=None, report=None):
+def peel_block(X, folds, d, budget=80, updates=4, normal=None, seed=0, report=None):
     """A block of `folds` folds with a normal subspace of d dimensions, fitted to the points X. budget: the search
-    budget, how often all creases are turned after a round. updates: re-estimations of the two subspaces per
-    round. normal: basis of the normal subspace to start from; None: PCA's. report(round, block): called after
-    every round."""
-    B = Block(f64(X), d, None if normal is None else f64(normal)); B.fit(torch.zeros(0, d, device=dev), torch.zeros(0, device=dev)); reach, r = 0.3, 0
-    while len(B.c) < folds:
-        n, c = B.starts(min(d, folds - len(B.c))); B.fit(torch.cat([B.N, n]), torch.cat([B.c, c])); r += 1
-        for _ in range(budget):
-            N, c, old = B.N, B.c, B.loss
-            if B.fit(*B.turn(reach)).loss > old:                                          # a step that does not lower the fitting error is taken back
-                B.fit(N, c); reach /= 2
-            else:
-                reach = min(1.5 * reach, 1.0)
-        for _ in range(updates):
+    budget, the number of steps. updates: the subspaces are re-estimated in every so many-th step; 0: never.
+    normal: basis of the normal subspace to start from; None: PCA's. report(step, block): called after every step."""
+    B = Block(f64(X), d, None if normal is None else f64(normal)); B.fit(torch.zeros(0, d, device=dev), torch.zeros(0, device=dev)); B.fit(*B.starts(folds, seed)); reach = 0.3
+    for i in range(1, budget + 1):
+        N, c, old = B.N, B.c, B.loss
+        if B.fit(*B.turn(reach)).loss > old:                                              # a step that does not lower the fitting error is taken back
+            B.fit(N, c); reach /= 2
+        else:
+            reach = min(1.5 * reach, 1.0)
+        if updates and i % updates == 0:
             B = B.update()
         if report:
-            report(r, B)
+            report(i, B)
     return B
