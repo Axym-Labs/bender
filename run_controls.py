@@ -35,7 +35,7 @@ def folded(quick, block=False):
         t0 = time.time(); e0, e2 = FS.reconstruction_error(Xf, Xt, Xt, [], d), FS.reconstruction_error(Yf, Yt, Xt, folds[::-1], d)
         if block:
             import fold_block as FB
-            B, N, c, sizes = FB.peel_block(Xf, Xv, rounds, d, verbose=False); dt = time.time() - t0; ops = B.ops(N, c)
+            B, N, c, sizes = FB.peel_block(Xf, Xv, rounds, d, verbose=False, thin=block); dt = time.time() - t0; ops = B.ops(N, c)
             found = set(np.where(np.abs(np.corrcoef((Xt @ np.array([o[0] for o in ops[::2]]).T).T, np.array(S))[:len(c), len(c):]).max(0) > 0.95)[0]) if len(c) else set()
             errs = [B.error(N[:m], c[:m], Xt) for m in np.cumsum(sizes)]
         else:
@@ -62,7 +62,7 @@ def foldfree(quick, block=False):
     for name, f in cases[:1] if quick else cases:
         if block:
             import fold_block as FB
-            sizes = FB.peel_block(f(50000), f(10000), 2, 50, verbose=False)[3]
+            sizes = FB.peel_block(f(50000), f(10000), 2, 50, verbose=False, thin=block)[3]
         else:
             sizes = FL.peel_layers(f(50000), f(10000), 2, q=50, verbose=False)[0]
         print(f"{name}: folds accepted per round {sizes} (right answer: none)", flush=True)
@@ -76,5 +76,5 @@ def overhang(quick, block=False):
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("what", choices=["folded", "foldfree", "overhang"]); ap.add_argument("--quick", action="store_true"); ap.add_argument("--block", action="store_true"); a = ap.parse_args()
+    ap.add_argument("what", choices=["folded", "foldfree", "overhang"]); ap.add_argument("--quick", action="store_true"); ap.add_argument("--block", choices=["white", "data"], help="the strict block, with this weighting of the thin directions"); a = ap.parse_args()
     dict(folded=folded, foldfree=foldfree, overhang=overhang)[a.what](a.quick, a.block)

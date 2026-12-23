@@ -182,13 +182,16 @@ class Block:
         return out
 
 
-def peel_block(X, Xtest, rounds, d, starts=32, K=None, z_min=8.0, same=0.95, seed=0, verbose=True, info=None, batch=512):
-    """Returns the block, the creases N, c in its whitened thick coordinates, and the folds added per round."""
+def peel_block(X, Xtest, rounds, d, starts=32, K=None, z_min=8.0, same=0.95, seed=0, verbose=True, info=None, batch=512, thin="white"):
+    """Returns the block, the creases N, c in its whitened thick coordinates, and the folds added per round.
+    thin: how the thin directions count as evidence. 'white': what is left of them, whitened, so every
+    direction counts the same; 'data': in the units of the data, so a direction counts by its variance."""
     B = Block(X, Xtest, d); K = K or max(20, len(Xtest) // 64); sizes = []
     N, c = torch.zeros(0, d, dtype=torch.float64, device=dev), torch.zeros(0, dtype=torch.float64, device=dev)
     for it in range(rounds):
         t0 = time.time(); _, _, E, Et = B.fit(N, c)
-        lam, W = torch.linalg.eigh(torch.cov(E.T)); ok = lam > 1e-10 * lam.max(); W = W[:, ok] / lam[ok].sqrt()      # whiten what is left
+        lam, W = torch.linalg.eigh(torch.cov(E.T)); ok = lam > 1e-10 * lam.max()
+        W = W[:, ok] / lam[ok].sqrt() if thin == "white" else torch.eye(E.shape[1], dtype=torch.float64, device=dev) / lam.mean().sqrt()
         Y, Yt = ((E - E.mean(0)) @ W).float(), ((Et - E.mean(0)) @ W).float()
         n, cn, ct, m0, s0, z, n_pass = creases(B.T, Y, B.A, B.Tt, Yt, B.At, f32(B.sd), K, starts, seed + 7919 * it, z_min, same, batch)
         on = torch.arange(len(cn), device=dev); k0 = len(c)
