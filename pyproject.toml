@@ -1,0 +1,6 @@
+[project]
+name = "foldnet"
+version = "0.1.0"
+description = "Networks constructed forward, fold by fold, to unfold data"
+requires-python = ">=3.11"
+dependencies = ["numpy", "scipy"]
