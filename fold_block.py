@@ -80,7 +80,7 @@ class Block:
             c.append(grid[torch.stack(best).argmax(0)])
         return n, torch.cat(c)
 
-    def turn(self, caution=0.3, solves=5):
+    def turn(self, caution=0.3, solves=5, middle=1.0):
         """All creases and both subspaces by one regression. With the sides fixed, a small change of the normal
         coordinates by dt = x @ y and of the creases by dn_j, dc_j moves the points relative to the creases by
         m_j = dt . n_j + t . dn_j - dc_j and the block by dt @ line + sum_j (m_j on the far side of crease j) v_j,
@@ -92,6 +92,9 @@ class Block:
         size of the last movements, is the penalty of the regression. `caution` scales it: below 1, because the
         shifts make up for part of the error; 0.1 to 1 end at the same fit. Solved roughly by `solves` steps of
         conjugate gradients on a sample of the points.
+        Offsets have a prior, normal around the middle of the data with the spread of the data (`middle` times its
+        natural weight, one observation). A crease with evidence does not notice it; one that has left the data has
+        no evidence, and the prior alone brings it back.
         Returns the new block, fitted; its normal subspace is what the changed map x -> t reads. self.promise is
         the fall of the fitting error if no point changed sides."""
         T, Z, E, X = self.sample(); k, d, P, N = len(self.c), self.d, torch.cat([T, -Z[:, :1]], 1), self.N; on = (Z[:, d + 1:] > 0).float(); n = len(X)
@@ -99,17 +102,18 @@ class Block:
         L, S = self.W[1:d + 1], self.S
         s2, dense = (S ** 2).sum(1), ((T @ N.T - self.c).abs() < 0.1).float().mean(0) / 0.2; g = caution * 0.53 * s2 * dense * self.size
         free = lambda U: U - Q @ (Q.T @ U); PP = gram(P, P).float() / n; C = gram(X, X) / n; C = C + 1e-4 * torch.trace(C) / len(C) * eye(len(C))
+        prior = middle * self.loss / len(self.X) / X.shape[1] * n / len(self.X)                      # the weight of one observation: error per point and coordinate
         def moves(x, y):
             dt = X @ y; return P @ x.T + dt @ N.T, dt
         def back(m, dt, U):                                                                 # the penalty and the regression, back to the unknowns
             R = (U @ S.T) * on + m * g; return R.T @ P, X.T @ (R @ N + U @ L.T)
         def apply(p):
-            m, dt = moves(*p); return back(m, dt, free((m * on) @ S + dt @ L))
+            m, dt = moves(*p); a, b = back(m, dt, free((m * on) @ S + dt @ L)); a[:, d] += prior * p[0][:, d]; return a, b
         H = sum(on[i:i + 5000].T @ (P[i:i + 5000, :, None] * P[i:i + 5000, None, :]).reshape(-1, (d + 1) ** 2) for i in range(0, len(P), 5000)).reshape(k, d + 1, d + 1)
-        H = H * s2[:, None, None] + n * g[:, None, None] * PP; M = torch.linalg.inv((H + torch.diag_embed(1e-5 * H.diagonal(dim1=1, dim2=2).amax(1, keepdim=True).expand(-1, d + 1) + 1e-6 * n * float(s2.mean()))).double()).float()     # every fold on its own, as preconditioner
+        H = H * s2[:, None, None] + n * g[:, None, None] * PP; M = torch.linalg.inv((H + torch.diag_embed(1e-5 * H.diagonal(dim1=1, dim2=2).amax(1, keepdim=True) + torch.cat([torch.full((d,), 1e-6 * n * float(s2.mean()), device=dev), torch.full((1,), prior, device=dev)]))).double()).float()     # every fold on its own, as preconditioner
         J = on.sum(0)[:, None] * S @ L.T; A = (N.T @ ((on.T @ on) * (S @ S.T)) @ N + N.T @ J + J.T @ N + n * (L @ L.T + (N * g[:, None]).T @ N)).double(); A = A + 1e-5 * torch.trace(A) / d * eye(d); Ci, Ai = torch.linalg.inv(C).float(), torch.linalg.inv(A).float()
         pre = lambda r: ((M @ r[0][:, :, None])[..., 0], Ci @ r[1] @ Ai); dot = lambda a, b: (a[0] * b[0]).sum() + (a[1] * b[1]).sum(); add = lambda a, f, b: (a[0] + f * b[0], a[1] + f * b[1])
-        x = (torch.zeros(k, d + 1, device=dev), torch.zeros(len(C), d, device=dev)); r = b = back(torch.zeros(n, k, device=dev), None, free(E)); z = pre(r); p, rz = z, dot(r, z)
+        x = (torch.zeros(k, d + 1, device=dev), torch.zeros(len(C), d, device=dev)); b = back(torch.zeros(n, k, device=dev), None, free(E)); b[0][:, d] -= prior * self.c; r = b; z = pre(r); p, rz = z, dot(r, z)
         for _ in range(solves):
             q = apply(p); f = dot(p, q)
             if not f > 0:                                                               # rounding has used up the directions
@@ -160,13 +164,10 @@ def peel_block(X, folds, d, budget=100, normal=None, points=None, seed=0, report
     B = Block(centred(X), d, None if normal is None else f64(normal), points or max(6 * folds, 10000), seed).fit(torch.zeros(0, d, device=dev), torch.zeros(0, device=dev))
     B.fit(*B.starts(folds)); B.size = torch.full((folds,), 0.3, device=dev)
     for i in range(1, budget + 1):
-        A = B.turn(); gain = B.loss - A.loss
-        if gain < 0.25 * B.promise and B.points < len(B.X):
-            A.points = B.points = 2 * B.points
-        if gain > 0:
-            B = A
-        else:                                                                             # taken back; the next step expects more points to change sides
-            B.size = 2 * B.size
+        A = B.turn()
+        if B.loss - A.loss < 0.25 * B.promise and B.points < len(B.X):
+            A.points = 2 * B.points
+        B = A
         if report:
             report(i, B)
     return B
