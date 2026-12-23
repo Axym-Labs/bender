@@ -3,5 +3,5 @@
 # Uses .venv in the repository unless PYTHON is set.
 here="$(cd "$(dirname "$0")" && pwd)"
 py="${PYTHON:-$here/.venv/bin/python}"
-export OPENBLAS_NUM_THREADS=8
-cd "$here" && exec "$py" "$@"
+export OPENBLAS_NUM_THREADS=${OPENBLAS_NUM_THREADS:-8} PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
+cd "$here" && exec "$py" -W ignore "$@"

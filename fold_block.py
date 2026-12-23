@@ -3,8 +3,8 @@
 All normals lie in the normal subspace (d dimensions), all shifts in the shift subspace, orthogonal to
 it, so n_j . v_i = 0 for every pair and the normal coordinates never move. The block is
     shift coordinates = b + L normal coordinates + sum_j v_j relu(n_j . normal coordinates - c_j).
-Both subspaces are meant to be chosen from the data. Block takes the normal subspace as an input; without
-one it uses PCA's choice, the top d principal directions for the normals and the rest for the shifts.
+Both subspaces are chosen from the data, together with the folds (Block.update): PCA's choice, the top d
+principal directions for the normals, is only where they start.
 
 The block has a set number of folds. A round:
  1. start directions: eigenvectors of the shift x normal x normal third moments within cells
@@ -13,6 +13,8 @@ The block has a set number of folds. A round:
     held-out points (more compute per fold, better folds)
  4. fit all shifts of the block, old and new, in one regression; the next round looks for creases in
     what the block leaves of the shift coordinates
+ 5. re-estimate both subspaces: place every point at its nearest position on the folded sheet, and regress
+    these positions on the data; the directions that read them off span the new normal subspace
 
 crease() evaluates the statistic for many candidates in one pass. In the code T
 and A are the normal coordinates (whitened, and in their own units), Y the shift coordinates.
@@ -119,7 +121,7 @@ def creases(T, Y, A, Tt, Yt, At, sd, K, starts, keep, seed, same, batch=512):
             c = cs.gather(0, torch.stack([crease(T, Y, ci, K, n, x) for x in cs]).argmax(0)[None])[0]              # the score over c has two peaks: scan again
             n, c, J = climb(T, Y, ci, K, n, c, iters)
         null = torch.stack([crease(Tt, Yt, ct, K, unit(torch.randn(B, p, generator=g, device=dev)), torch.zeros(B, device=dev)) for _ in range(40)])
-        res.append((n, c, (crease(Tt, Yt, ct, K, n, c) - null.mean(0)) / null.std(0, correction=0)))
+        res.append((n, c, (crease(Tt, Yt, ct, K, n, c) - null.mean(0)) / null.std(0, correction=0).clamp(min=1e-12)))
     n, c, z = [torch.cat(x) for x in zip(*res)]; nn, cc, kept = n.double().cpu().numpy(), c.double().cpu().numpy(), []
     for i in z.argsort(descending=True).tolist():                             # one fold per crease
         if len(kept) < keep and not any(abs(nn[i] @ nn[j]) > same and abs(cc[i] - np.sign(nn[i] @ nn[j]) * cc[j]) < 0.3 for j in kept):
@@ -129,24 +131,34 @@ def creases(T, Y, A, Tt, Yt, At, sd, K, starts, keep, seed, same, batch=512):
 
 class Block:
     """The two subspaces of a strict block, and the joint fit of all shifts for given creases.
-    N, c: creases in the whitened normal coordinates (float64 tensors)."""
+    X, Xtest: fitting and held-out points (float64 tensors). N, c: creases in the whitened normal coordinates."""
     def __init__(self, X, Xtest, d, normal=None):
-        """normal: orthonormal basis (D x d) of the normal subspace; None: PCA's top d directions."""
-        self.mu = X.mean(0); C = np.cov(X.T); self.d = d; q = X.shape[1] - d
-        Bn = np.linalg.eigh(C)[1][:, -d:] if normal is None else normal
-        lam, U = np.linalg.eigh(Bn.T @ C @ Bn); Q = np.eye(len(C)) - Bn @ Bn.T                         # principal directions inside each subspace
-        V = np.c_[np.linalg.eigh(Q @ C @ Q)[1][:, d:], Bn @ U]
-        V = V * np.sign(V[np.abs(V).argmax(0), np.arange(V.shape[1])])                                 # fixed signs: saved creases refer to this basis
-        self.Vy, self.Vt, self.sd = V[:, :q], V[:, q:], np.sqrt(lam)
-        A, At = [f64((Q - self.mu) @ self.Vt) for Q in (X, Xtest)]; sd = f64(self.sd)
-        self.A, self.At, self.T, self.Tt = A.float(), At.float(), (A / sd).float(), (At / sd).float()   # normal coordinates, raw and whitened
-        self.Y, self.Yt = f64((X - self.mu) @ self.Vy), f64((Xtest - self.mu) @ self.Vy)                # shift coordinates
-        one = lambda Q: torch.cat([torch.ones(len(Q), 1, dtype=torch.float64, device=dev), Q], 1)
-        self.F, self.Ft = one(A / sd), one(At / sd)                                                     # straight-line background
+        """normal: basis (D x d) of the normal subspace; None: PCA's top d directions."""
+        self.X, self.Xtest, self.d, self.mu = X, Xtest, d, X.mean(0); self.C = C = torch.cov(X.T); q = len(C) - d
+        Bn = torch.linalg.eigh(C)[1][:, -d:] if normal is None else torch.linalg.qr(normal)[0]
+        lam, U = torch.linalg.eigh(Bn.T @ C @ Bn); O = torch.linalg.qr(Bn, mode="complete")[0][:, d:]     # principal directions inside each subspace
+        V = torch.cat([O @ torch.linalg.eigh(O.T @ C @ O)[1], Bn @ U], 1)
+        V = V * torch.sign(V.gather(0, V.abs().argmax(0)[None]))                                       # fixed signs
+        self.Vy, self.Vt, self.sd = V[:, :q], V[:, q:], lam.sqrt()
+        A, At = (X - self.mu) @ self.Vt, (Xtest - self.mu) @ self.Vt
+        self.A, self.At, self.T, self.Tt = A.float(), At.float(), (A / self.sd).float(), (At / self.sd).float()   # normal coordinates, raw and whitened
+        self.Y, self.Yt = (X - self.mu) @ self.Vy, (Xtest - self.mu) @ self.Vy                         # shift coordinates
+        self.F, self.Ft = self.line(A), self.line(At)                                                  # straight-line background
         self.Fi = torch.linalg.solve(self.F.T @ self.F, self.F.T); self.Cy = self.Fi @ self.Y; self.Yl = self.Y - self.F @ self.Cy
+
+    def line(self, A):
+        return torch.cat([torch.ones(len(A), 1, dtype=torch.float64, device=dev), A / self.sd], 1)
 
     def hinges(self, F, N, c):
         return torch.relu(F[:, 1:] @ N.T - c)
+
+    def ambient(self, N, c):
+        """creases n . x = c in the coordinates of the data, from the block's whitened normal coordinates"""
+        n = (N / self.sd) @ self.Vt.T; return n, c + n @ self.mu
+
+    def inside(self, n, c):
+        """the reverse; the part of a normal outside the block's normal subspace is dropped"""
+        return (n @ self.Vt) * self.sd, c - n @ self.mu
 
     def fit(self, N, c, ridge=1e-6):
         """All shifts at once, by least squares on all hinges and the normal coordinates. Returns the shifts
@@ -159,13 +171,39 @@ class Block:
         L = self.Cy - Cr @ S
         return S, L, self.Yl - R0 @ S, self.Yt - self.Ft @ L - self.hinges(self.Ft, N, c) @ S
 
+    def kept(self, N, c, X):
+        """Share of the variance of X lost when a point is kept as its d normal coordinates and the block gives
+        the shift coordinates from them."""
+        S, L, _, _ = self.fit(N, c); F = self.line((X - self.mu) @ self.Vt)
+        return float((((X - self.mu) @ self.Vy - F @ L - self.hinges(F, N, c) @ S) ** 2).sum() / ((X - X.mean(0)) ** 2).sum())
+
+    def update(self, N, c, ridge=1e-4, chunk=500):
+        """Both subspaces, re-estimated from the folds. The block is a folded sheet x = g(z), z the whitened
+        normal coordinates. Every fitting point is placed at its nearest position on the sheet, z + dz with
+        dz = (J J')^-1 J (x - g(z)), J the slopes of the sheet at z; dz is regressed on x, which turns the map
+        x -> z and with it the normal subspace. The step is halved until the fitting error falls.
+        Without folds PCA's subspaces do not move. Returns the new block, the same creases in it, and the step."""
+        S, L, E, _ = self.fit(N, c); on = (self.hinges(self.F, N, c) > 0).float(); Nf, Sf, Lf, Ef, sd2 = N.float(), S.float(), L[1:].float(), E.float(), torch.diag(self.sd ** 2).float(); dz = []
+        for i in range(0, len(Ef), chunk):
+            J = Lf + (on[i:i + chunk, None, :] * Nf.T) @ Sf                                            # (points, d, shift directions)
+            dz.append(torch.linalg.solve(J @ J.transpose(1, 2) + sd2, J @ Ef[i:i + chunk, :, None])[..., 0])
+        dz = torch.cat(dz).double(); dz = dz - dz.mean(0); eye = torch.eye(len(self.C), dtype=torch.float64, device=dev)
+        turn = torch.linalg.solve(self.C + ridge * torch.trace(self.C) / len(self.C) * eye, (self.X - self.mu).T @ dz / (len(dz) - 1))
+        e0, t = float((E ** 2).sum()), 1.0
+        while t > 0.02:
+            M = self.Vt / self.sd + t * turn; B = Block(self.X, self.Xtest, self.d, M); n = N @ M.T; N1, c1 = B.inside(n, c + n @ self.mu)
+            if float((B.fit(N1, c1)[2] ** 2).sum()) < e0:
+                return B, N1, c1, t
+            t /= 2
+        return self, N, c, 0.0
+
     def error(self, N, c, Xtest, ridge=1e-6):
         """The metric (sheet_controls.reconstruction_error) for this block: undo every hinge minus its own
         straight-line part, keep the top d principal directions of the unfolded fitting points, fold back,
         compare with the test points. Share of the test variance that is lost."""
         S = self.fit(N, c, ridge)[0]; s = self.F[:, 1:] @ N.T - c
-        P = lambda Q: torch.cat([f64((Q - self.mu) @ self.Vy), f64((Q - self.mu) @ self.Vt)], 1)       # shift, then normal coordinates
-        q = self.Y.shape[1]; sd = f64(self.sd); Zf, Zt = torch.cat([self.Y, self.A.double()], 1), P(Xtest)
+        P = lambda Q: torch.cat([(Q - self.mu) @ self.Vy, (Q - self.mu) @ self.Vt], 1)       # shift, then normal coordinates
+        q = self.Y.shape[1]; sd = self.sd; Zf, Zt = P(self.X), P(Xtest)
         if len(c):
             sc = s - s.mean(0); beta = (sc * torch.relu(s)).sum(0) / (sc ** 2).sum(0)
             bend = lambda Z: (torch.relu(Z[:, q:] / sd @ N.T - c) - beta * (Z[:, q:] / sd @ N.T - c)) @ S
@@ -179,27 +217,28 @@ class Block:
     def ops(self, N, c, ridge=1e-6):
         """The block as undo operations for sheet_controls.refold / reconstruction_error (NumPy): every hinge
         minus its own straight-line part, as two folds. They all commute."""
-        S = self.fit(N, c, ridge)[0].cpu().numpy(); s = (self.F[:, 1:] @ N.T - c); sc = s - s.mean(0)
-        beta = ((sc * torch.relu(s)).sum(0) / (sc ** 2).sum(0)).cpu().numpy(); N, c, out = N.cpu().numpy(), c.cpu().numpy(), []
-        for j in range(len(c)):
-            n = self.Vt @ (N[j] / self.sd); cc = c[j] + self.mu @ n; u = self.Vy @ S[j]
-            out += [(n, cc, (1 - beta[j]) * u), (-n, -cc, beta[j] * u)]
+        S = self.fit(N, c, ridge)[0]; s = self.F[:, 1:] @ N.T - c; sc = s - s.mean(0); beta = ((sc * torch.relu(s)).sum(0) / (sc ** 2).sum(0)).tolist()
+        n, cc = self.ambient(N, c); n, cc, u, out = n.cpu().numpy(), cc.tolist(), (S @ self.Vy.T).cpu().numpy(), []
+        for j in range(len(cc)):
+            out += [(n[j], cc[j], (1 - beta[j]) * u[j]), (-n[j], -cc[j], beta[j] * u[j])]
         return out
 
 
-def peel_block(X, Xheld, folds, d, budget=1.0, normal=None, starts=None, K=None, same=0.95, seed=0, verbose=True, batch=512):
-    """A block of `folds` folds. budget: climbs per kept fold; 1 keeps every start of a round, 2 the better
-    half by the statistic on the held-out points Xheld, and so on. normal: basis of the normal subspace;
-    None: PCA's. starts: climbs per round, default d.
-    Returns the block, the creases N, c in its whitened normal coordinates, and the folds added per round."""
-    B = Block(X, Xheld, d, normal); K = K or max(20, len(Xheld) // 64); starts = starts or d; sizes = []
+def peel_block(X, Xheld, folds, d, budget=1.0, updates=1, normal=None, K=None, same=0.95, seed=0, batch=512, report=None):
+    """A block of `folds` folds with a normal subspace of d dimensions.
+    budget: climbs per kept fold; 1 keeps every start of a round, 2 the better half by the statistic on the
+    held-out points Xheld, and so on. updates: re-estimations of the two subspaces after every round (step 5).
+    normal: basis of the normal subspace to start from; None: PCA's. report(round, block, N, c, steps) is
+    called after every round. Returns the block and its creases N, c in the whitened normal coordinates."""
+    B = Block(f64(X), f64(Xheld), d, None if normal is None else f64(normal)); K = K or max(20, len(Xheld) // 64); r = 0
     N, c = torch.zeros(0, d, dtype=torch.float64, device=dev), torch.zeros(0, dtype=torch.float64, device=dev)
     while len(c) < folds:
-        t0 = time.time(); _, _, E, Et = B.fit(N, c)
-        lam, W = torch.linalg.eigh(torch.cov(E.T)); ok = lam > 1e-10 * lam.max(); W = W[:, ok] / lam[ok].sqrt()      # whiten what is left
+        _, _, E, Et = B.fit(N, c); lam, W = torch.linalg.eigh(torch.cov(E.T)); ok = lam > 1e-10 * lam.max(); W = W[:, ok] / lam[ok].sqrt()    # whiten what is left
         Y, Yt = ((E - E.mean(0)) @ W).float(), ((Et - E.mean(0)) @ W).float()
-        n, cn, z = creases(B.T, Y, B.A, B.Tt, Yt, B.At, f32(B.sd), K, starts, min(max(round(starts / budget), 1), folds - len(c)), seed + 7919 * len(sizes), same, batch)
-        N, c = torch.cat([N, n.double()]), torch.cat([c, cn.double()]); sizes.append(len(cn))
-        if verbose:
-            print(f"  round {len(sizes)}: {len(cn)} of {starts} starts kept (z {z.min():.0f} to {z.max():.0f}); {len(c)} folds  [{time.time() - t0:.1f}s]", flush=True)
-    return B, N, c, sizes
+        n, cn, _ = creases(B.T, Y, B.A, B.Tt, Yt, B.At, B.sd.float(), K, d, min(max(round(d / budget), 1), folds - len(c)), seed + 7919 * r, same, batch)
+        N, c, r, steps = torch.cat([N, n.double()]), torch.cat([c, cn.double()]), r + 1, []
+        while len(steps) < updates and 0.0 not in steps:
+            B, N, c, t = B.update(N, c); steps.append(t)
+        if report:
+            report(r, B, N, c, steps)
+    return B, N, c
