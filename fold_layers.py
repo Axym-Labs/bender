@@ -75,6 +75,49 @@ def climb(T, Y, ci, K, n, c, iters):
     return n, c, J
 
 
+def creases(T, Y, A, Tt, Yt, At, sd, K, starts, seed, threads, z_min, same):
+    """Steps 1 to 3a of a round: start directions, climb, keep what passes on held-out points, one per crease.
+    T, Y: whitened thick and thin coordinates (Tt, Yt held out); A, At: thick coordinates in their own
+    units, for the cells; sd: their standard deviations. Returns the kept candidates, best first
+    (dicts with n, c in whitened thick coordinates, cells ci / ct, null mean m0 and spread s0, z), and how many passed."""
+    p, q = T.shape[1], Y.shape[1]; grid = np.linspace(-1.4, 1.4, 15)
+
+    def cells(n, sd_):
+        nt = (n / sd).astype(np.float32); nt /= np.linalg.norm(nt)
+        a, b = A - np.outer(A @ nt, nt), At - np.outer(At @ nt, nt)
+        cent = FS.kmeans(a, K, np.random.default_rng(sd_), iters=6, sub=12000)
+        return FS.nearest(a, cent).astype(np.int32), FS.nearest(b, cent).astype(np.int32)
+
+    g0 = FS.nearest(A, FS.kmeans(A, K, np.random.default_rng(seed), iters=6, sub=12000))
+    cnt = np.maximum(np.bincount(g0, minlength=K), 1)[:, None]
+    dm = lambda Q: Q - (np.stack([np.bincount(g0, weights=Q[:, j], minlength=K) for j in range(Q.shape[1])], 1) / cnt)[g0].astype(np.float32)
+    Tc, Yc = dm(T), dm(Y); S = np.zeros((p, p))
+    for a in range(q):
+        Mm = ((Tc * Yc[:, a:a + 1]).T @ Tc).astype(float) / len(T); S += Mm @ Mm
+    Ev = np.linalg.eigh(S)[1][:, ::-1]
+
+    def candidate(e):
+        sd_ = seed + 31 * e
+        n = Ev[:, e] if e < p else FS.unit(np.random.default_rng(sd_).normal(size=p))      # random starts once the eigenvectors are used up
+        for part, iters in ((1, 100), (2, 30)):                  # cells follow the climbed normal
+            ci, ct = cells(n, sd_ + part)
+            c = float(grid[np.argmax([kink(T, Y, ci, K, n, x)[0] for x in grid])]) if part == 1 else \
+                float(max(np.r_[c, grid], key=lambda x: kink(T, Y, ci, K, n, x)[0]))
+            n, c, J = climb(T, Y, ci, K, n, c, iters)
+        rg = np.random.default_rng(sd_ + 5)
+        null = [kink(Tt, Yt, ct, K, FS.unit(rg.normal(size=p)), 0.0)[0] for _ in range(40)]
+        m0, s0 = np.mean(null), np.std(null)
+        return dict(n=n, c=c, ci=ci, ct=ct, m0=m0, s0=s0, z=(kink(Tt, Yt, ct, K, n, c)[0] - m0) / s0)
+    with ThreadPoolExecutor(threads) as ex:
+        cand = list(ex.map(candidate, range(starts)))
+    cand = sorted([k for k in cand if k["z"] >= z_min], key=lambda k: -k["z"]); keep = []
+    for k in cand:                                               # one candidate per crease
+        cs = [(k["n"] @ j["n"], j["c"]) for j in keep]
+        if not any(abs(w) > same and abs(k["c"] - np.sign(w) * cj) < 0.3 for w, cj in cs):
+            keep.append(k)
+    return keep, len(cand)
+
+
 def peel_layers(X, Xtest, max_layers, q, starts=32, K=None, z_min=8.0, same=0.95, seed=0, verbose=True, others=(), ops_out=None,
                 info=None, threads=2, fit="ls"):
     """info: list that receives, per layer, dict(z, n_pass, n_distinct, n_kept, seconds).
@@ -84,7 +127,7 @@ def peel_layers(X, Xtest, max_layers, q, starts=32, K=None, z_min=8.0, same=0.95
       'smooth'  the same with the squares s_j^2 as an extra background that is not undone
       'crease'  each shift from its own crease only (unstable with many folds)"""
     X, Xtest = X.copy(), Xtest.copy(); others = [o.copy() for o in others]
-    K = K or max(20, len(Xtest) // 64); grid = np.linspace(-1.4, 1.4, 15); sizes = []
+    K = K or max(20, len(Xtest) // 64); sizes = []
     for it in range(max_layers):
         t0 = time.time()
         mu, V, lam = FS.whitener(X); r = len(lam)
@@ -99,39 +142,7 @@ def peel_layers(X, Xtest, max_layers, q, starts=32, K=None, z_min=8.0, same=0.95
         A, At = Pk[:, q:].astype(np.float32), Pt[:, q:].astype(np.float32)      # thick coordinates in their own units, for the cells
         p = r - q
 
-        def cells(n, sd_):
-            nt = (n / sd[q:]).astype(np.float32); nt /= np.linalg.norm(nt)
-            a, b = A - np.outer(A @ nt, nt), At - np.outer(At @ nt, nt)
-            cent = FS.kmeans(a, K, np.random.default_rng(sd_), iters=6, sub=12000)
-            return FS.nearest(a, cent).astype(np.int32), FS.nearest(b, cent).astype(np.int32)
-
-        g0 = FS.nearest(A, FS.kmeans(A, K, np.random.default_rng(seed + 7919 * it), iters=6, sub=12000))
-        cnt = np.maximum(np.bincount(g0, minlength=K), 1)[:, None]
-        dm = lambda Q: Q - (np.stack([np.bincount(g0, weights=Q[:, j], minlength=K) for j in range(Q.shape[1])], 1) / cnt)[g0].astype(np.float32)
-        Tc, Yc = dm(T), dm(Y); S = np.zeros((p, p))
-        for a in range(q):
-            Mm = ((Tc * Yc[:, a:a + 1]).T @ Tc).astype(float) / len(T); S += Mm @ Mm
-        Ev = np.linalg.eigh(S)[1][:, ::-1]
-
-        def candidate(e):
-            sd_ = seed + 7919 * it + 31 * e
-            n = Ev[:, e] if e < p else FS.unit(np.random.default_rng(sd_).normal(size=p))      # random starts once the eigenvectors are used up
-            for part, iters in ((1, 100), (2, 30)):                  # cells follow the climbed normal
-                ci, ct = cells(n, sd_ + part)
-                c = float(grid[np.argmax([kink(T, Y, ci, K, n, x)[0] for x in grid])]) if part == 1 else \
-                    float(max(np.r_[c, grid], key=lambda x: kink(T, Y, ci, K, n, x)[0]))
-                n, c, J = climb(T, Y, ci, K, n, c, iters)
-            rg = np.random.default_rng(sd_ + 5)
-            null = [kink(Tt, Yt, ct, K, FS.unit(rg.normal(size=p)), 0.0)[0] for _ in range(40)]
-            m0, s0 = np.mean(null), np.std(null)
-            return dict(n=n, c=c, ci=ci, ct=ct, m0=m0, s0=s0, z=(kink(Tt, Yt, ct, K, n, c)[0] - m0) / s0)
-        with ThreadPoolExecutor(threads) as ex:
-            cand = list(ex.map(candidate, range(starts)))
-        cand = sorted([k for k in cand if k["z"] >= z_min], key=lambda k: -k["z"]); n_pass = len(cand); keep = []
-        for k in cand:                                               # one candidate per crease
-            cs = [(k["n"] @ j["n"], j["c"]) for j in keep]
-            if not any(abs(w) > same and abs(k["c"] - np.sign(w) * cj) < 0.3 for w, cj in cs):
-                keep.append(k)
+        keep, n_pass = creases(T, Y, A, Tt, Yt, At, sd[q:], K, starts, seed + 7919 * it, threads, z_min, same)
         if keep:
             hinge = lambda Q, k: np.maximum(Q @ k["n"].astype(np.float32) - k["c"], 0).astype(np.float32)
             R, Rt = np.stack([hinge(T, k) for k in keep], 1), np.stack([hinge(Tt, k) for k in keep], 1)

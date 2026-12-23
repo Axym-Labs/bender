@@ -6,9 +6,10 @@ import fold_slices as FS
 D = 100
 
 
-def problem(kind, d, k, seed=11, spectrum=None, off_share=None):
+def problem(kind, d, k, seed=11, spectrum=None, off_share=None, parallel=False):
     """spectrum: sds of the sheet coordinates; off_share: shifts rescaled so that the
-    folds put about this share of the total variance off the sheet."""
+    folds put about this share of the total variance off the sheet. parallel: all normals in the
+    sheet and all shifts off it (n_j . u_i = 0 for every pair), the generative assumption of one block."""
     rng = np.random.default_rng(seed)
     A, _ = np.linalg.qr(rng.normal(size=(D, d)))
     m9 = min(9, d)
@@ -27,8 +28,8 @@ def problem(kind, d, k, seed=11, spectrum=None, off_share=None):
     def build(scale):
         r2 = np.random.default_rng(seed + 1); pool = base(4000); folds = []
         for _ in range(k):
-            n = FS.unit(A @ FS.unit(r2.normal(size=d)) + 0.5 * FS.unit(r2.normal(size=D)))
-            u = r2.normal(size=D); u = FS.unit(u - (u @ n) * n) * r2.uniform(0.3, 0.8) * scale
+            n = FS.unit(A @ FS.unit(r2.normal(size=d)) + (0.0 if parallel else 0.5) * FS.unit(r2.normal(size=D)))
+            u = r2.normal(size=D); u = FS.unit(u - A @ (A.T @ u) if parallel else u - (u @ n) * n) * r2.uniform(0.3, 0.8) * scale
             c = n @ pool[r2.integers(len(pool))]
             pool = pool + np.maximum(pool @ n - c, 0)[:, None] * u
             folds.append((n, c, u))

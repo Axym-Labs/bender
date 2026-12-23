@@ -4,3 +4,8 @@ version = "0.1.0"
 description = "Networks constructed forward, fold by fold, to unfold data"
 requires-python = ">=3.11"
 dependencies = ["numpy", "scipy"]
+
+[project.optional-dependencies]
+baselines = [
+    "torch>=2.16.0",
+]
