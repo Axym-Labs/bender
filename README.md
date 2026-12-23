@@ -21,12 +21,12 @@ MNIST is read from `~/main/data/MNIST/raw` (the unzipped idx files); `--data` po
 ```
 ./run.sh run_controls.py folded                                      # sheets with known folds; --cases runs some of them
 ./run.sh run_controls.py foldfree                                    # fold-free data
-./run.sh run_mnist.py --flat 50 --folds 2000 --budget 1              # the standard run, 2 to 4 min
+./run.sh run_mnist.py --flat 50 --folds 2000 --budget 5              # the standard run, about 20 s
 ./run.sh baseline_gradient.py --flat 50 --units 2000                 # gradient-trained reference
 ```
 
 The standard run builds one strict block of 2,000 folds in pixel space and keeps `d` = 50 dimensions.
-`--budget` is the search budget: how often every fold is climbed again, with all others undone, after a round. `--updates` is how often the normal and shift
+`--budget` is the search budget: how often all creases are turned together after a round (one regression each). `--updates` is how often the normal and shift
 subspaces are re-estimated from the folds after every round (default 1; 0 stays at PCA's directions).
 Run the controls before every MNIST run.
 

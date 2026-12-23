@@ -25,16 +25,16 @@ FOLDED = [("uniform", 50, 10, {}), ("clusters", 50, 10, {}), ("sparse", 50, 10, 
 
 def folded(i, a):
     kind, d, k, kw = FOLDED[i]; folds, sample, share, A = SC.problem(kind, d, k, **kw); r = np.random.default_rng(5)
-    Xf, Xv, Xt = [X + 0.01 * r.standard_normal(X.shape) for X in (sample(40000), sample(10000), sample(10000))]
+    Xf, _, Xt = [X + 0.01 * r.standard_normal(X.shape) for X in (sample(40000), sample(10000), sample(10000))]
     Yf, Yt, S = Xf.copy(), Xt.copy(), []
     for n, c, u in reversed(folds):
         S.append(Yt @ n - c)
         for Q in (Yf, Yt):
             Q -= np.maximum(Q @ n - c, 0)[:, None] * u
-    t0 = time.time(); B, N, c = FB.peel_block(Xf, Xv, 40 * k, d, budget=a.budget, updates=a.updates, seed=a.seed); dt = time.time() - t0; T = FB.f64(Xt)
-    found = (np.abs(np.corrcoef((Xt @ B.ambient(N, c)[0].cpu().numpy().T).T, np.array(S))[:len(c), len(c):]).max(0) > 0.95).sum()
-    print(f"{i} {kind}, d={d}, {k} folds, {share:.2f} of the variance off the sheet: error PCA {SC.reconstruction_error(Xf, Xt, Xt, [], d):.5f} -> block {B.error(N, c, T):.5f} "
-          f"(keeping the normal coordinates {B.kept(N, c, T):.5f}), true folds undone {SC.reconstruction_error(Yf, Yt, Xt, folds[::-1], d):.5f}; "
+    t0 = time.time(); B = FB.peel_block(Xf, 40 * k, d, a.budget, a.updates); dt = time.time() - t0; T = FB.f64(Xt)
+    found = (np.abs(np.corrcoef((Xt @ B.ambient(B.N.double(), B.c.double())[0].cpu().numpy().T).T, np.array(S))[:len(B.c), len(B.c):]).max(0) > 0.95).sum()
+    print(f"{i} {kind}, d={d}, {k} folds, {share:.2f} of the variance off the sheet: error PCA {SC.reconstruction_error(Xf, Xt, Xt, [], d):.5f} -> block {B.error(T):.5f} "
+          f"(keeping the normal coordinates {B.kept(T):.5f}), true folds undone {SC.reconstruction_error(Yf, Yt, Xt, folds[::-1], d):.5f}; "
           f"found {found} of {k}; normal subspace shares {float(((B.Vt.T @ FB.f64(A)) ** 2).sum()):.1f} of {d} dimensions with the sheet ({dt:.0f} s)", flush=True)
 
 
@@ -50,15 +50,15 @@ FOLDFREE = [("flat uniform sheet", lambda n: rng.uniform(-1.7, 1.7, (n, 50)) @ A
 
 
 def foldfree(i, a):
-    name, f = FOLDFREE[i]; Xf, Xv, Xt = f(50000), f(10000), f(10000); T = FB.f64(Xt)
-    B, N, c = FB.peel_block(Xf, Xv, 100, 50, budget=a.budget, updates=a.updates, seed=a.seed)
-    print(f"{i} {name}: error PCA {SC.reconstruction_error(Xf, Xt, Xt, [], 50):.5f} -> block {B.error(N, c, T):.5f} (keeping the normal coordinates {B.kept(N, c, T):.5f}) (right answer: no gain)", flush=True)
+    name, f = FOLDFREE[i]; Xf, Xt = f(50000), f(10000); T = FB.f64(Xt)
+    B = FB.peel_block(Xf, 100, 50, a.budget, a.updates)
+    print(f"{i} {name}: error PCA {SC.reconstruction_error(Xf, Xt, Xt, [], 50):.5f} -> block {B.error(T):.5f} (keeping the normal coordinates {B.kept(T):.5f}) (right answer: no gain)", flush=True)
 
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("what", choices=["folded", "foldfree"]); ap.add_argument("--cases", type=int, nargs="+", help="default: all"); ap.add_argument("--seed", type=int, default=0)
-    ap.add_argument("--budget", type=int, default=1, help="search budget: how often every fold is climbed again after a round"); ap.add_argument("--updates", type=int, default=1, help="re-estimations of the two subspaces per round; 0 stays at PCA's")
+    ap.add_argument("what", choices=["folded", "foldfree"]); ap.add_argument("--cases", type=int, nargs="+", help="default: all")
+    ap.add_argument("--budget", type=int, default=5, help="search budget: how often all creases are turned after a round"); ap.add_argument("--updates", type=int, default=1, help="re-estimations of the two subspaces per round; 0 stays at PCA's")
     a = ap.parse_args(); run, cases = (folded, FOLDED) if a.what == "folded" else (foldfree, FOLDFREE)
     for i in a.cases or range(len(cases)):
         run(i, a)
