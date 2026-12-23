@@ -9,10 +9,10 @@ principal directions for the normals, is only where they start.
 The block has a set number of folds. A round:
  1. start directions: eigenvectors of the shift x normal x normal third moments within cells
  2. climb the crease statistic from every start; every start gives one fold
- 3. with a search budget above 1, keep only the best starts / budget of the round, by the statistic on
-    held-out points (more compute per fold, better folds)
- 4. fit all shifts of the block, old and new, in one regression; the next round looks for creases in
+ 3. fit all shifts of the block, old and new, in one regression; the next round looks for creases in
     what the block leaves of the shift coordinates
+ 4. climb every fold of the block again with all others undone (reclimb), as often as the search budget says:
+    more compute, better folds
  5. re-estimate both subspaces: place every point at its nearest position on the folded sheet, and regress
     these positions on the data; the directions that read them off span the new normal subspace
 
@@ -54,19 +54,20 @@ def crease(T, Y, ci, K, n, c, grad=False, residual=False):
     return (J, rr) if residual else J
 
 
-def climb(T, Y, ci, K, n, c, iters):
-    """Local ascent of the statistic on the unit sphere of n and in c, each candidate with its own step:
-    a step that gains is taken and the step grows, one that does not is halved."""
+def climb(gain, n, c, iters, reach=1.6):
+    """Local ascent of gain(n, c) -> (J, dJ/dn, dJ/dc), one value per candidate, on the unit sphere of n and in
+    c (at most `reach` from 0), each candidate with its own step: a step that gains is taken and the step grows,
+    one that does not is halved."""
     n = unit(n); B = len(n); step = torch.full((B,), 0.1, device=dev); moves = torch.zeros(B, device=dev)
-    J, gn, gc = crease(T, Y, ci, K, n, c, True)
+    J, gn, gc = gain(n, c)
     for _ in range(3 * iters):
         gt = gn - (gn * n).sum(1, keepdim=True) * n; norm = torch.sqrt((gt * gt).sum(1) + gc * gc)
         live = (norm > 1e-12) & (step > 1e-6) & (moves < iters)
         if not live.any():
             break
         w = (step / norm.clamp(min=1e-12))
-        n2, c2 = unit(n + w[:, None] * gt), (c + w * gc).clamp(-1.6, 1.6)
-        J2, gn2, gc2 = crease(T, Y, ci, K, n2, c2, True)
+        n2, c2 = unit(n + w[:, None] * gt), (c + w * gc).clamp(-reach, reach)
+        J2, gn2, gc2 = gain(n2, c2)
         ok = live & (J2 > J); o = ok[:, None]
         n, gn = torch.where(o, n2, n), torch.where(o, gn2, gn)
         c, gc, J = torch.where(ok, c2, c), torch.where(ok, gc2, gc), torch.where(ok, J2, J)
@@ -119,7 +120,7 @@ def creases(T, Y, A, Tt, Yt, At, sd, K, starts, keep, seed, same, batch=512):
             ci, ct = cells(A, At, unit(n / sd), K, g)
             cs = grid[:, None].expand(-1, B) if part == 1 else torch.cat([c[None], grid[:, None].expand(-1, B)])
             c = cs.gather(0, torch.stack([crease(T, Y, ci, K, n, x) for x in cs]).argmax(0)[None])[0]              # the score over c has two peaks: scan again
-            n, c, J = climb(T, Y, ci, K, n, c, iters)
+            n, c, J = climb(lambda a, b: crease(T, Y, ci, K, a, b, grad=True), n, c, iters)
         null = torch.stack([crease(Tt, Yt, ct, K, unit(torch.randn(B, p, generator=g, device=dev)), torch.zeros(B, device=dev)) for _ in range(40)])
         res.append((n, c, (crease(Tt, Yt, ct, K, n, c) - null.mean(0)) / null.std(0, correction=0).clamp(min=1e-12)))
     n, c, z = [torch.cat(x) for x in zip(*res)]; nn, cc, kept = n.double().cpu().numpy(), c.double().cpu().numpy(), []
@@ -224,19 +225,49 @@ class Block:
         return out
 
 
-def peel_block(X, Xheld, folds, d, budget=1.0, updates=1, normal=None, K=None, same=0.95, seed=0, batch=512, report=None):
+def reclimb(B, N, c, iters=20, group=200, g=None, ridge=1e-6):
+    """Every fold once more, with all others undone: ascent on how much of the shift coordinates its hinge
+    explains beyond a straight line, which is what the fold takes off the fitting error. (The crease statistic
+    finds folds: its parabola per cell keeps the density out of the evidence, but it is not what a fold is worth
+    to the block.) A group of folds moves at once, then all shifts are refitted; a group that does not lower the
+    fitting error stays as it was. Returns the creases and the share of groups that moved."""
+    Ff, Fi = B.F.float(), B.Fi.float(); line = lambda h: h - Ff @ (Fi @ h); size = N.norm(dim=1); N, c, took = N / size[:, None], c / size, []
+    R = B.hinges(B.F, N, c); R = R - B.F @ (B.Fi @ R); H, P, y2 = R.T @ R, R.T @ B.Yl, (B.Yl ** 2).sum()            # Block.fit, kept up to date for the folds that move
+
+    def shifts(H, P):
+        S = torch.linalg.solve(H + ridge * torch.trace(H) / len(H) * torch.eye(len(H), dtype=torch.float64, device=dev), P)
+        return S, float(y2 - 2 * (S * P).sum() + (S * (H @ S)).sum())
+    S, e = shifts(H, P)
+    for ix in torch.randperm(len(c), generator=g, device=dev).split(group):
+        Y, Si, own = (B.Yl.float() - R.float() @ S.float()), S[ix].float(), R[:, ix].float()             # what is left; own fold to put back: its bend, not its straight-line part
+
+        def gain(n, c):
+            n, c = n.detach().requires_grad_(), c.detach().requires_grad_(); h = line(torch.relu(B.T @ n.T - c))
+            J = ((Y.T @ h + Si.T * (own * h).sum(0)) ** 2).sum(0) / (h * h).sum(0).clamp(min=1e-4 * len(h)); J.sum().backward()
+            return J.detach(), n.grad, c.grad
+        n1, c1, _ = climb(gain, N[ix].float(), c[ix].float(), iters, reach=10.0); n1, c1, R1, H1, P1 = unit(n1.double()), c1.double(), R.clone(), H.clone(), P.clone()
+        r = B.hinges(B.F, n1, c1); r = r - B.F @ (B.Fi @ r); R1[:, ix] = r; h = R1.T @ r; H1[:, ix] = h; H1[ix] = h.T; P1[ix] = r.T @ B.Yl
+        S1, e1 = shifts(H1, P1); took.append(e1 < e)
+        if e1 < e:
+            R, H, P, S, e = R1, H1, P1, S1, e1; N, c = N.index_copy(0, ix, n1), c.index_copy(0, ix, c1)
+    return N, c, sum(took) / len(took)
+
+
+def peel_block(X, Xheld, folds, d, budget=1, updates=1, normal=None, K=None, same=0.95, seed=0, batch=512, report=None):
     """A block of `folds` folds with a normal subspace of d dimensions.
-    budget: climbs per kept fold; 1 keeps every start of a round, 2 the better half by the statistic on the
-    held-out points Xheld, and so on. updates: re-estimations of the two subspaces after every round (step 5).
+    budget: the search budget, how often every fold of the block is climbed again after a round (step 4).
+    updates: re-estimations of the two subspaces after every round (step 5).
     normal: basis of the normal subspace to start from; None: PCA's. report(round, block, N, c, steps) is
     called after every round. Returns the block and its creases N, c in the whitened normal coordinates."""
-    B = Block(f64(X), f64(Xheld), d, None if normal is None else f64(normal)); K = K or max(20, len(Xheld) // 64); r = 0
+    B = Block(f64(X), f64(Xheld), d, None if normal is None else f64(normal)); K = K or max(20, len(Xheld) // 64); r = 0; g = torch.Generator(device=dev).manual_seed(seed)
     N, c = torch.zeros(0, d, dtype=torch.float64, device=dev), torch.zeros(0, dtype=torch.float64, device=dev)
     while len(c) < folds:
         _, _, E, Et = B.fit(N, c); lam, W = torch.linalg.eigh(torch.cov(E.T)); ok = lam > 1e-10 * lam.max(); W = W[:, ok] / lam[ok].sqrt()    # whiten what is left
         Y, Yt = ((E - E.mean(0)) @ W).float(), ((Et - E.mean(0)) @ W).float()
-        n, cn, _ = creases(B.T, Y, B.A, B.Tt, Yt, B.At, B.sd.float(), K, d, min(max(round(d / budget), 1), folds - len(c)), seed + 7919 * r, same, batch)
+        n, cn, _ = creases(B.T, Y, B.A, B.Tt, Yt, B.At, B.sd.float(), K, d, min(d, folds - len(c)), seed + 7919 * r, same, batch)
         N, c, r, steps = torch.cat([N, n.double()]), torch.cat([c, cn.double()]), r + 1, []
+        for _ in range(budget):
+            N, c, _ = reclimb(B, N, c, g=g)
         while len(steps) < updates and 0.0 not in steps:
             B, N, c, t = B.update(N, c); steps.append(t)
         if report:

@@ -26,7 +26,7 @@ MNIST is read from `~/main/data/MNIST/raw` (the unzipped idx files); `--data` po
 ```
 
 The standard run builds one strict block of 2,000 folds in pixel space and keeps `d` = 50 dimensions.
-`--budget` is the search budget: climbs per kept fold. `--updates` is how often the normal and shift
+`--budget` is the search budget: how often every fold is climbed again, with all others undone, after a round. `--updates` is how often the normal and shift
 subspaces are re-estimated from the folds after every round (default 1; 0 stays at PCA's directions).
 Run the controls before every MNIST run.
 

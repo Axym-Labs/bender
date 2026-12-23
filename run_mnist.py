@@ -4,8 +4,7 @@
     python run_mnist.py --flat 50 --folds 2000 --budget 1 --save d50.pkl
 
 Data: pixels / 255, centred, rotated into the principal directions of the fitting images. 50,000
-training images fit the folds, the other 10,000 rank the candidates of a round when the search budget
-is above 1, the 10,000 test images are only used for the numbers printed here. A round adds up to d
+training images fit the folds, the other 10,000 rank the candidates of a round, the 10,000 test images are only used for the numbers printed here. A round adds up to d
 folds to the one block.
 
 Error: unfold, keep the top d principal directions of the unfolded data, fold back, compare with the
@@ -44,7 +43,7 @@ def load(data_dir=DATA):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--data", default=DATA); ap.add_argument("--flat", type=int, default=50, help="d, the dimension kept")
-    ap.add_argument("--folds", type=int, default=2000, help="folds in the block"); ap.add_argument("--budget", type=float, default=1.0, help="climbs per kept fold")
+    ap.add_argument("--folds", type=int, default=2000, help="folds in the block"); ap.add_argument("--budget", type=int, default=1, help="search budget: how often every fold is climbed again after a round")
     ap.add_argument("--updates", type=int, default=1, help="re-estimations of the two subspaces per round; 0 stays at PCA's")
     ap.add_argument("--seed", type=int, default=0); ap.add_argument("--every", type=int, default=5, help="report the error every so many rounds"); ap.add_argument("--save")
     a = ap.parse_args(); d = a.flat; Xf, Xv, Xt, pix_total, pix_lost = load(a.data); Xt = FB.f64(Xt); tot = float(((Xt - Xt.mean(0)) ** 2).sum()); t0 = time.time()

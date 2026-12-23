@@ -58,7 +58,7 @@ def foldfree(i, a):
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("what", choices=["folded", "foldfree"]); ap.add_argument("--cases", type=int, nargs="+", help="default: all"); ap.add_argument("--seed", type=int, default=0)
-    ap.add_argument("--budget", type=float, default=1.0, help="climbs per kept fold"); ap.add_argument("--updates", type=int, default=1, help="re-estimations of the two subspaces per round; 0 stays at PCA's")
+    ap.add_argument("--budget", type=int, default=1, help="search budget: how often every fold is climbed again after a round"); ap.add_argument("--updates", type=int, default=1, help="re-estimations of the two subspaces per round; 0 stays at PCA's")
     a = ap.parse_args(); run, cases = (folded, FOLDED) if a.what == "folded" else (foldfree, FOLDFREE)
     for i in a.cases or range(len(cases)):
         run(i, a)
