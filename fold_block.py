@@ -167,10 +167,13 @@ class Block:
 
 def fit_block(X, folds, d, rounds=160, seed=0, report=None):
     """A block of `folds` folds on a sheet of d dimensions, fitted to the points X. The sheet starts flat, along d random
-    directions. A round: place the points on the sheet, regress the sheet on their positions, turn all creases, regress again.
+    directions, and settles for three rounds without folds (towards the plane of PCA); then all folds are added. A round: place the points on the sheet, regress the sheet on their positions, turn all creases, regress again.
     rounds: the search budget. report(round, block) is called after every round."""
     X, mu, C = centred(X); B = Block(mu, d, seed); R = torch.linalg.qr(torch.randn(len(C), d, generator=B.g, device=dev, dtype=torch.float64))[0]
-    T = X @ (R @ torch.linalg.inv(torch.linalg.cholesky(R.T @ C @ R)).T).float(); B.start(X, T, folds); B.fit(X, T)
+    T = X @ (R @ torch.linalg.inv(torch.linalg.cholesky(R.T @ C @ R)).T).float(); B.N, B.c = torch.zeros(0, d, device=dev), torch.zeros(0, device=dev); B.fit(X, T)
+    for _ in range(3):
+        T = B.whiten(B.encode(X)); B.fit(X, T)
+    B.start(X, T, folds); B.fit(X, T)
     for i in range(1, rounds + 1):
         T = B.whiten(B.encode(X)); B.fit(X, T); B.turn(X, T); B.fit(X, T)
         if report:
