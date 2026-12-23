@@ -1,77 +1,32 @@
-#!/usr/bin/env python3
-"""Gradient-trained reference for one block in pixel space.
-
-    python baseline_gradient.py --flat 50 --units 200 2000 16000
-
-One strict block with PCA's split is a one-hidden-layer ReLU network from the d thick principal
-coordinates to the thin ones: thin = b + sum_j v_j relu(n_j . thick - c_j). Here the same network is
-trained with Adam, which is what the forward construction is compared against. --depth 3 trains a
-deeper network instead: a reference for what any function of the thick coordinates could reach.
---learn-split trains the d coordinates too: x -> z = E x -> D z + sum_j w_j relu(n_j . z - c_j), started
-at PCA. It contains every single block with any split, so it bounds what choosing the split can gain.
-
-Data and splits as in run_mnist.py: 50,000 training images fit, the other 10,000 pick the epoch,
-the 10,000 test images are only used for the reported error (share of the test pixel variance).
-"""
-import argparse
+"""Gradient-trained counterpart: the same strict block and the same encoder (t = x A, then P passes there and back with fixed matrices, folds shared
+between all passes and the rebuilding), everything trained end to end with Adam. Usage: baseline_gradient.py P EPOCHS [LR] [stack]
+stack: control without the way back. The encoder is the block itself, stacked P times: z <- z + relu(z A_i N' - c) V G, the same folds in every layer
+(and in the rebuilding), a linear reading A_i (D x d) per layer; the position is a last linear reading of z. One plain pass per layer, so P = 8 costs as
+much as 4 passes there and back. P = 0: linear reading only."""
+import sys
 import time
 
-import numpy as np
 import torch
 
-from run_mnist import DATA, load
-
-
-def main():
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--data", default=DATA); ap.add_argument("--flat", type=int, nargs="+", default=[50]); ap.add_argument("--units", type=int, nargs="+", default=[200])
-    ap.add_argument("--depth", type=int, default=1, help="hidden layers"); ap.add_argument("--epochs", type=int, default=300)
-    ap.add_argument("--lr", type=float, default=1e-3); ap.add_argument("--batch", type=int, default=256); ap.add_argument("--seed", type=int, default=0)
-    ap.add_argument("--learn-split", action="store_true")
-    a = ap.parse_args(); dev = "cuda" if torch.cuda.is_available() else "cpu"
-    Xf, Xv, Xt, pix_total, pix_lost = load(a.data)
-    mu = Xf.mean(0); lam, V = np.linalg.eigh(np.cov((Xf - mu).T)); lam, V = lam[::-1], V[:, ::-1]
-    Pf, Pv, Pt = [torch.tensor((Q - mu) @ V, dtype=torch.float32, device=dev) for Q in (Xf, Xv, Xt)]
-    bands = [(0, 100), (100, 200), (200, 300), (300, Xf.shape[1])]
-    for d in a.flat:
-        sd = torch.tensor(np.sqrt(lam[:d]), dtype=torch.float32, device=dev)
-        T, Y = (lambda P: P[:, :d] / sd), (lambda P: P[:, d:])
-        err = lambda R: (float((R ** 2).sum()) + pix_lost) / pix_total
-        left = lambda R: ", ".join(f"{max(lo, d)}-{hi}: {float((R[:, max(lo, d) - d:hi - d] ** 2).sum()) / pix_total:.4f}" for lo, hi in bands)
-        e0 = err(Y(Pt)); print(f"d={d}: PCA {e0:.4f}; by band of principal components {left(Y(Pt))}", flush=True)
-        for k in a.units:
-            torch.manual_seed(a.seed); t0 = time.time(); layers, w = [], d
-            for _ in range(a.depth):
-                layers += [torch.nn.Linear(w, k), torch.nn.ReLU()]; w = k
-            net = torch.nn.Sequential(*layers, torch.nn.Linear(w, Y(Pf).shape[1])).to(dev)
-            if a.learn_split:                                     # input and target: all coordinates; the linear path starts at PCA
-                E = torch.nn.Linear(Pf.shape[1], d, bias=False).to(dev); Dl = torch.nn.Linear(d, Pf.shape[1], bias=False).to(dev)
-                with torch.no_grad():
-                    E.weight.copy_(torch.eye(d, Pf.shape[1], device=dev) / sd[:, None]); Dl.weight.copy_(torch.eye(Pf.shape[1], d, device=dev) * sd)
-                net[-1] = torch.nn.Linear(w, Pf.shape[1]).to(dev); torch.nn.init.zeros_(net[-1].weight); torch.nn.init.zeros_(net[-1].bias)
-                hid = net; net = lambda P, hid=hid, E=E, Dl=Dl: (lambda z: Dl(z) + hid(z))(E(P))
-                T, Y = (lambda P: P), (lambda P: P); params = list(hid.parameters()) + list(E.parameters()) + list(Dl.parameters())
-                left = lambda R: ", ".join(f"{lo}-{hi}: {float((R[:, lo:hi] ** 2).sum()) / pix_total:.4f}" for lo, hi in bands)
-            else:
-                params = list(net.parameters())
-            opt = torch.optim.Adam(params, lr=a.lr); steps = a.epochs * (len(Pf) // a.batch)
-            sched = torch.optim.lr_scheduler.OneCycleLR(opt, a.lr, total_steps=steps, pct_start=0.05)
-            best = (np.inf, None, 0)
-            for ep in range(a.epochs):
-                perm = torch.randperm(len(Pf), device=dev)
-                for i in range(len(Pf) // a.batch):
-                    ix = perm[i * a.batch:(i + 1) * a.batch]
-                    loss = ((net(T(Pf[ix])) - Y(Pf[ix])) ** 2).sum(1).mean(); opt.zero_grad(set_to_none=True); loss.backward(); opt.step(); sched.step()
-                with torch.no_grad():
-                    ev = float(((net(T(Pv)) - Y(Pv)) ** 2).sum())
-                    if ev < best[0]:
-                        best = (ev, Y(Pt) - net(T(Pt)), ep + 1)
-            with torch.no_grad():
-                tr = float(((net(T(Pf)) - Y(Pf)) ** 2).sum()) / float((Pf[:, d:] ** 2).sum()) * e0
-            e = err(best[1])
-            print(f"  {a.depth} hidden layer(s), {k:6d} units{', split learned' if a.learn_split else ''}: test {e:.4f} ({e0 / e:.2f} times below PCA) at epoch {best[2]} of {a.epochs}; "
-                  f"final training error on the same scale {tr:.4f}; left by band {left(best[1])}  [{time.time() - t0:.0f} s]", flush=True)
-
-
-if __name__ == "__main__":
-    main()
+import run_mnist, fold_block as FB
+dev, d, k = FB.dev, 50, 2000; P, epochs, lr = int(sys.argv[1]), int(sys.argv[2]), float((sys.argv + ["1e-3"])[3]); stack = sys.argv[-1] == "stack"; Xf, Xv, Xt, _, _ = run_mnist.load(); X, mu, C = FB.centred(FB.f64(Xf)); Xt = (FB.f64(Xt) - mu).float(); Xv = (FB.f64(Xv) - mu).float(); torch.manual_seed(0); D = X.shape[1]
+lam, U = torch.linalg.eigh(C); U, sd = U[:, -d:].float(), lam[-d:].sqrt().float(); par = lambda v: torch.nn.Parameter(v.clone())
+A, N, c, V, L, b, B = par(U / sd), par(torch.randn(k, d, device=dev) / 150 ** .5), par(torch.randn(k, device=dev) / 150 ** .5), par(torch.zeros(k, D, device=dev)), par((U * sd).T), par(torch.zeros(D, device=dev)), par(U)
+K, M, a = [par(torch.diag(0.5 / sd ** 2)) for _ in range(P)], [par(torch.zeros(d, d, device=dev)) for _ in range(P)], [par(torch.zeros(d, device=dev)) for _ in range(P)]
+if stack: K, M, a = [par(U / sd) for _ in range(P)], [par(torch.full((1,), -0.5, device=dev)) for _ in range(P)], []
+def f(x):
+    if stack:
+        Q = torch.linalg.qr(B)[0]; S = V - (V @ Q) @ Q.T; z = x
+        for i in range(P): z = z + M[i] * (torch.relu(z @ K[i] @ N.T - c) @ S)
+        t = z @ A; return b + t @ L + torch.relu(t @ N.T - c) @ S
+    Q = torch.linalg.qr(B)[0]; S = V - (V @ Q) @ Q.T; t = x @ A; mv = torch.zeros_like(t)                 # shifts exactly perpendicular to the normal subspace
+    for i in range(P):
+        s = t @ N.T - c; r = x - (b + t @ L + torch.relu(s) @ S); mv = (r @ L.T + ((r @ S.T) * (s > 0)) @ N) @ K[i] + mv @ M[i] + a[i]; t = t + mv
+    return b + t @ L + torch.relu(t @ N.T - c) @ S
+opt = torch.optim.Adam([A, N, c, V, L, b, B] + K + M + a, lr=lr); bs = 256; steps = epochs * (len(X) // bs); sch = torch.optim.lr_scheduler.OneCycleLR(opt, lr, total_steps=steps, pct_start=.05); t0 = time.time()
+ev = lambda X: float(sum(((x - f(x)) ** 2).sum() for x in X.split(5000)) / ((X - X.mean(0)) ** 2).sum())
+for ep in range(1, epochs + 1):
+    for ix in torch.randperm(len(X), device=dev)[:len(X) // bs * bs].split(bs):
+        loss = ((X[ix] - f(X[ix])) ** 2).sum(1).mean(); opt.zero_grad(set_to_none=True); loss.backward(); torch.nn.utils.clip_grad_norm_([A, N, c, V, L, b, B] + K + M + a, 10.0); opt.step(); sch.step()
+    if ep % (epochs // 4) == 0:
+        with torch.no_grad(): print(f"gradient-trained, " + (f"{P} stacked blocks" if stack else f"{P} passes") + f", epoch {ep} of {epochs}: fitting {ev(X):.4f}, held out {ev(Xv):.4f}, test {ev(Xt):.4f} [{time.time() - t0:.0f} s]", flush=True)

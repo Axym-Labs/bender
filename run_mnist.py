@@ -1,15 +1,14 @@
 #!/usr/bin/env python3
-"""MNIST in pixel space: one forward-constructed block of folds + PCA against plain PCA.
+"""MNIST in pixel space: one forward-constructed block of folds against PCA.
 
-    python run_mnist.py --flat 50 --folds 2000 --budget 100 --save d50.pt
+    python run_mnist.py --flat 50 --folds 2000 --rounds 160 --save d50.pt
 
 Data: pixels / 255, centred, rotated into the principal directions of the fitting images. 50,000
 training images fit the block, the other 10,000 are held out (reported only), the 10,000 test images are
 only used for the numbers printed here.
 
-Error: unfold, keep the top d principal directions of the unfolded data, fold back, compare with the
-original points. Reported as a share of the test pixel variance. "Keeping the normal coordinates" is the
-same error when the d normal coordinates are kept instead of the principal directions after unfolding.
+Error: encode every image as its nearest position on the folded sheet, rebuild it, compare. Share of the test pixel
+variance that is lost. With no folds this is PCA with d components.
 """
 import argparse
 import os
@@ -43,23 +42,24 @@ def load(data_dir=DATA):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--data", default=DATA); ap.add_argument("--flat", type=int, default=50, help="d, the dimension kept"); ap.add_argument("--folds", type=int, default=2000, help="folds in the block")
-    ap.add_argument("--budget", type=int, default=100, help="search budget: number of steps; each regresses all creases and subspaces, then all shifts"); ap.add_argument("--seed", type=int, default=0)
-    ap.add_argument("--every", type=int, default=20, help="report every so many steps"); ap.add_argument("--save")
-    a = ap.parse_args(); d = a.flat; Xf, Xv, Xt, pix_total, pix_lost = load(a.data); Xf, Xv, Xt = FB.f64(Xf), FB.f64(Xv), FB.f64(Xt); tot = float(((Xt - Xt.mean(0)) ** 2).sum())
-    pix = lambda e: (e * tot + pix_lost) / pix_total; pca = FB.Block(FB.centred(Xf), d).fit(torch.zeros(0, d, device=FB.dev), torch.zeros(0, device=FB.dev)); e0 = pix(pca.kept(Xt)); spent, last = 0.0, time.time()
-    print(f"d = {d}; {a.folds} folds, search budget {a.budget}. PCA {e0:.4f}\n step folds  error   below PCA | keeping the normal coordinates: test  held out  fitting | dimensions shared with PCA's | time without reports", flush=True)
+    ap.add_argument("--rounds", type=int, default=160, help="search budget"); ap.add_argument("--seed", type=int, default=0); ap.add_argument("--every", type=int, default=40, help="report every so many rounds"); ap.add_argument("--save")
+    ap.add_argument("--gaussian", action="store_true", help="control: Gaussian points with the covariance of MNIST. They have no folds; what the block gains on PCA here, it gains by winding through the cloud")
+    a = ap.parse_args(); Xf, Xv, Xt, pix_total, pix_lost = load(a.data); Xf, Xv, Xt = FB.f64(Xf), FB.f64(Xv), FB.f64(Xt); 
+    if a.gaussian:
+        g = torch.Generator(device=FB.dev).manual_seed(a.seed); lam, U = torch.linalg.eigh(torch.cov(Xf.T)); Xf, Xv, Xt = [torch.randn(len(Q), len(lam), generator=g, dtype=torch.float64, device=FB.dev) * lam.clamp(min=0).sqrt() @ U.T for Q in (Xf, Xv, Xt)]; pix_total, pix_lost = float(((Xt - Xt.mean(0)) ** 2).sum()), 0.0
+    tot = float(((Xt - Xt.mean(0)) ** 2).sum()); pix = lambda e: (e * tot + pix_lost) / pix_total
+    e0 = pix(FB.fit_block(Xf, 0, a.flat).error(Xt)); spent, last = 0.0, time.time(); print(f"d = {a.flat}, {a.folds} folds, {a.rounds} rounds. PCA {e0:.4f}\nround  test    below PCA  held out  fitting  time without reports", flush=True)
 
     def report(r, B):
         nonlocal spent, last
         torch.cuda.synchronize(); spent += time.time() - last
-        if r % a.every == 0 or r == a.budget:
-            e = pix(B.error(Xt)); print(f"{r:5d} {len(B.c):5d}  {e:.4f}  {e0 / e:.2f}      | {pix(B.kept(Xt)):37.4f}  {B.kept(Xv):.4f}    {B.kept(Xf):.4f}  | {float(((torch.linalg.qr(B.Vt)[0].T @ pca.Vt) ** 2).sum()):.1f} of {d}{'':17}| {spent:.1f} s", flush=True)
+        if r % a.every == 0 or r == a.rounds:
+            e = pix(B.error(Xt)); print(f"{r:5d}  {e:.4f}  {e0 / e:.2f}       {B.error(Xv):.4f}    {B.error(Xf):.4f}   {spent:.1f} s", flush=True)
         last = time.time()
-    torch.cuda.reset_peak_memory_stats(); last = time.time()
-    B = FB.peel_block(Xf, a.folds, d, a.budget, seed=a.seed, report=report)
-    print(f"peak GPU memory {torch.cuda.max_memory_allocated() / 2 ** 30:.2f} GB")
+    torch.cuda.reset_peak_memory_stats(); last = time.time(); B = FB.fit_block(Xf, a.folds, a.flat, a.rounds, a.seed, report)
+    x = (Xt - B.mu).float(); print(f"many more passes in the encoder (20 x 8): test {pix(B.error(Xt, outer=20, inner=8)):.4f}; folding the unfolded test images back: largest pixel-coordinate error {float((B.fold(B.unfold(x)) - x).abs().max()):.1e}; peak GPU memory {torch.cuda.max_memory_allocated() / 2 ** 30:.2f} GB")
     if a.save:
-        torch.save(dict(N=B.N.cpu(), c=B.c.cpu(), W=B.W.cpu(), Vt=B.Vt.cpu(), sd=B.sd.cpu(), mu=B.mu.cpu(), budget=a.budget), a.save)
+        torch.save({n: getattr(B, n).cpu() for n in ("N", "c", "b", "L", "V", "normal", "P", "mu")}, a.save)
 
 
 if __name__ == "__main__":

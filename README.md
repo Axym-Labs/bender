@@ -2,8 +2,9 @@
 
 Networks constructed forward to unfold data. The assumption is that data comes from a low-dimensional
 latent space with a simple density, carried into the ambient space by a series of invertible folds
-`x + relu(n·x - c) v` and added noise coordinates. A block finds those folds from statistics of the
-data and undoes them; PCA on top removes the noise coordinates. Nothing is trained end to end.
+`x + relu(n·x - c) v` and added noise coordinates. A block is a folded sheet, found from the data by
+regressions. A point is encoded as the nearest position on the sheet and rebuilt from it; without folds this
+is PCA. Nothing is trained by gradients.
 
 Requirements, progress and the handoff notes are in `../foldnet-internal/01_exploration/`; earlier code
 is in `../foldnet-internal/archive/`.
@@ -21,20 +22,20 @@ MNIST is read from `~/main/data/MNIST/raw` (the unzipped idx files); `--data` po
 ```
 ./run.sh run_controls.py folded                                      # sheets with known folds; --cases runs some of them
 ./run.sh run_controls.py foldfree                                    # fold-free data
-./run.sh run_mnist.py --flat 50 --folds 2000 --budget 100            # the standard run, about 20 s
-./run.sh baseline_gradient.py --flat 50 --units 2000                 # gradient-trained reference
+./run.sh run_mnist.py                                                # the standard run, about 40 s
+./run.sh run_mnist.py --gaussian                                     # the same on Gaussian points: no gain expected
+./run.sh baseline_gradient.py 4 360                                  # gradient-trained reference
 ```
 
 The standard run builds one strict block of 2,000 folds in pixel space and keeps `d` = 50 dimensions.
-`--budget` is the search budget: the number of steps, each of which regresses all creases and both subspaces
-together and then all shifts. Run the controls before every MNIST run.
+`--rounds` is the search budget. Run the controls before every MNIST run.
 
 ## Files
 
 | File | Content |
 |---|---|
 | `fold_block.py` | The method: one strict block of a set number of folds, built forward |
-| `run_mnist.py` | MNIST in pixel space: block + PCA against plain PCA |
+| `run_mnist.py` | MNIST in pixel space: block against PCA |
 | `run_controls.py` | Controls with known truth: folded and fold-free data |
 | `sheet_controls.py` | Generator of sheets with known folds; the metric for any sequence of folds |
-| `baseline_gradient.py` | Gradient-trained layer of the same architecture, the reference |
+| `baseline_gradient.py` | The same block and the same kind of encoder, trained by gradients; also stacked blocks as encoder |
