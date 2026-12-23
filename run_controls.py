@@ -31,7 +31,7 @@ def folded(i, a):
         S.append(Yt @ n - c)
         for Q in (Yf, Yt):
             Q -= np.maximum(Q @ n - c, 0)[:, None] * u
-    t0 = time.time(); B = FB.peel_block(Xf, 40 * k, d, a.budget, a.updates, seed=a.seed); dt = time.time() - t0; T = FB.f64(Xt)
+    t0 = time.time(); B = FB.peel_block(Xf, 40 * k, d, a.budget, seed=a.seed); dt = time.time() - t0; T = FB.f64(Xt)
     found = (np.abs(np.corrcoef((Xt @ B.ambient(B.N.double(), B.c.double())[0].cpu().numpy().T).T, np.array(S))[:len(B.c), len(B.c):]).max(0) > 0.95).sum()
     print(f"{i} {kind}, d={d}, {k} folds, {share:.2f} of the variance off the sheet: error PCA {SC.reconstruction_error(Xf, Xt, Xt, [], d):.5f} -> block {B.error(T):.5f} "
           f"(keeping the normal coordinates {B.kept(T):.5f}), true folds undone {SC.reconstruction_error(Yf, Yt, Xt, folds[::-1], d):.5f}; "
@@ -51,14 +51,14 @@ FOLDFREE = [("flat uniform sheet", lambda n: rng.uniform(-1.7, 1.7, (n, 50)) @ A
 
 def foldfree(i, a):
     name, f = FOLDFREE[i]; Xf, Xt = f(50000), f(10000); T = FB.f64(Xt)
-    B = FB.peel_block(Xf, 100, 50, a.budget, a.updates, seed=a.seed)
+    B = FB.peel_block(Xf, 100, 50, a.budget, seed=a.seed)
     print(f"{i} {name}: error PCA {SC.reconstruction_error(Xf, Xt, Xt, [], 50):.5f} -> block {B.error(T):.5f} (keeping the normal coordinates {B.kept(T):.5f}) (right answer: no gain)", flush=True)
 
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("what", choices=["folded", "foldfree"]); ap.add_argument("--cases", type=int, nargs="+", help="default: all")
-    ap.add_argument("--budget", type=int, default=40, help="search budget: number of steps; each turns all creases and refits all shifts"); ap.add_argument("--seed", type=int, default=0); ap.add_argument("--updates", type=int, default=4, help="re-estimate both subspaces in every so many-th step; 0 stays at PCA's")
+    ap.add_argument("--budget", type=int, default=40, help="search budget: number of steps; each regresses all creases and subspaces, then all shifts"); ap.add_argument("--seed", type=int, default=0)
     a = ap.parse_args(); run, cases = (folded, FOLDED) if a.what == "folded" else (foldfree, FOLDFREE)
     for i in a.cases or range(len(cases)):
         run(i, a)
