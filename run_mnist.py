@@ -49,7 +49,7 @@ def main():
     Xf, Xv, Xt, pix_total, pix_lost = load(a.data); tot = np.sum((Xt - Xt.mean(0)) ** 2); t0 = time.time()
     B, N, c, sizes = FB.peel_block(Xf, Xv, a.folds, d, budget=a.budget, verbose=a.verbose); dt = time.time() - t0
     if a.save:
-        pickle.dump(dict(N=N.cpu().numpy(), c=c.cpu().numpy(), sizes=sizes, flat=d, budget=a.budget), open(a.save, "wb"))
+        pickle.dump(dict(N=N.cpu().numpy(), c=c.cpu().numpy(), sizes=sizes, flat=d, budget=a.budget, normal=B.Vt), open(a.save, "wb"))
     err = lambda k: (B.error(N[:k], c[:k], Xt) * tot + pix_lost) / pix_total; e0 = err(0)
     print(f"d = {d}; one strict block, {sum(sizes)} folds, search budget {a.budget:g}, {len(sizes)} rounds, {dt:.0f} s\nround folds  error   times below PCA\n  PCA     0  {e0:.4f}  1.00")
     for l, k in enumerate(np.cumsum(sizes)):

@@ -12,7 +12,7 @@ def problem(kind, d, k, seed=11, spectrum=None, off_share=None, parallel=True):
     share of the total variance off the sheet. parallel: all normals in the sheet and all shifts off it
     (n_j . u_i = 0 for every pair), the generative assumption of one block; otherwise normals lean off the
     sheet and every shift is only perpendicular to its own normal.
-    Returns the folds (n, c, u), a sampler, and the share of variance off the sheet."""
+    Returns the folds (n, c, u), a sampler, the share of variance off the sheet, and a basis of the sheet."""
     rng = np.random.default_rng(seed)
     A, _ = np.linalg.qr(rng.normal(size=(D, d)))
     m9 = min(9, d)
@@ -49,7 +49,7 @@ def problem(kind, d, k, seed=11, spectrum=None, off_share=None, parallel=True):
         for n, c, u in folds:
             X = X + np.maximum(X @ n - c, 0)[:, None] * u
         return X
-    return folds, sample, sh
+    return folds, sample, sh, A
 
 
 def refold(Y, ops):

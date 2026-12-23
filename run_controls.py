@@ -23,7 +23,7 @@ def folded(quick, budget):
     cases = [("uniform", 50, 10, {}), ("clusters", 50, 10, {}), ("sparse", 50, 10, {}), ("uniform", 20, 10, {}),
              ("uniform", 50, 30, dict(spectrum=spectrum, off_share=0.095))]
     for kind, d, k, kw in cases[:1] if quick else cases:
-        folds, sample, _ = SC.problem(kind, d, k, **kw); r = np.random.default_rng(5)
+        folds, sample, _, A = SC.problem(kind, d, k, **kw); r = np.random.default_rng(5)
         Xf, Xv, Xt = [X + 0.01 * r.standard_normal(X.shape) for X in (sample(40000), sample(10000), sample(10000))]
         Yf, Yt, S = Xf.copy(), Xt.copy(), [None] * k
         for j in range(k - 1, -1, -1):
@@ -31,8 +31,9 @@ def folded(quick, budget):
             for Q in (Yf, Yt):
                 Q -= np.maximum(Q @ n - c, 0)[:, None] * u
         t0 = time.time(); B, N, c, sizes = FB.peel_block(Xf, Xv, 4 * k, d, budget=budget, verbose=False); dt = time.time() - t0
+        cos = np.linalg.svd(B.Vt.T @ A, compute_uv=False).min()
         found = (np.abs(np.corrcoef((Xt @ np.array([o[0] for o in B.ops(N, c)[::2]]).T).T, np.array(S))[:len(c), len(c):]).max(0) > 0.95).sum()
-        print(f"{kind:8s} sheet, d={d}, {k} folds: found {found} of {k} with {len(c)} folds in rounds {sizes}; error PCA {B.error(N[:0], c[:0], Xt):.5f} -> "
+        print(f"{kind:8s} sheet, d={d}, {k} folds: normal subspace to sheet, smallest cosine {cos:.2f}; found {found} of {k} with {len(c)} folds in rounds {sizes}; error PCA {B.error(N[:0], c[:0], Xt):.5f} -> "
               f"{np.round([B.error(N[:m], c[:m], Xt) for m in np.cumsum(sizes)], 5)}, true folds undone {SC.reconstruction_error(Yf, Yt, Xt, folds[::-1], d):.5f} ({dt:.0f} s)", flush=True)
 
 

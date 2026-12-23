@@ -3,8 +3,8 @@
 All normals lie in the normal subspace (d dimensions), all shifts in the shift subspace, orthogonal to
 it, so n_j . v_i = 0 for every pair and the normal coordinates never move. The block is
     shift coordinates = b + L normal coordinates + sum_j v_j relu(n_j . normal coordinates - c_j).
-Both subspaces are meant to be chosen from the data; for now they are PCA's (Block.__init__): the top d
-principal directions for the normals, the rest for the shifts.
+Both subspaces are meant to be chosen from the data. Block takes the normal subspace as an input; without
+one it uses PCA's choice, the top d principal directions for the normals and the rest for the shifts.
 
 The block has a set number of folds. A round:
  1. start directions: eigenvectors of the shift x normal x normal third moments within cells
@@ -130,10 +130,14 @@ def creases(T, Y, A, Tt, Yt, At, sd, K, starts, keep, seed, same, batch=512):
 class Block:
     """The two subspaces of a strict block, and the joint fit of all shifts for given creases.
     N, c: creases in the whitened normal coordinates (float64 tensors)."""
-    def __init__(self, X, Xtest, d):
-        self.mu = X.mean(0); lam, V = np.linalg.eigh(np.cov(X.T)); self.d = d; q = X.shape[1] - d
+    def __init__(self, X, Xtest, d, normal=None):
+        """normal: orthonormal basis (D x d) of the normal subspace; None: PCA's top d directions."""
+        self.mu = X.mean(0); C = np.cov(X.T); self.d = d; q = X.shape[1] - d
+        Bn = np.linalg.eigh(C)[1][:, -d:] if normal is None else normal
+        lam, U = np.linalg.eigh(Bn.T @ C @ Bn); Q = np.eye(len(C)) - Bn @ Bn.T                         # principal directions inside each subspace
+        V = np.c_[np.linalg.eigh(Q @ C @ Q)[1][:, d:], Bn @ U]
         V = V * np.sign(V[np.abs(V).argmax(0), np.arange(V.shape[1])])                                 # fixed signs: saved creases refer to this basis
-        self.Vy, self.Vt, self.sd = V[:, :q], V[:, q:], np.sqrt(lam[q:])
+        self.Vy, self.Vt, self.sd = V[:, :q], V[:, q:], np.sqrt(lam)
         A, At = [f64((Q - self.mu) @ self.Vt) for Q in (X, Xtest)]; sd = f64(self.sd)
         self.A, self.At, self.T, self.Tt = A.float(), At.float(), (A / sd).float(), (At / sd).float()   # normal coordinates, raw and whitened
         self.Y, self.Yt = f64((X - self.mu) @ self.Vy), f64((Xtest - self.mu) @ self.Vy)                # shift coordinates
@@ -183,11 +187,12 @@ class Block:
         return out
 
 
-def peel_block(X, Xheld, folds, d, budget=1.0, starts=None, K=None, same=0.95, seed=0, verbose=True, batch=512):
+def peel_block(X, Xheld, folds, d, budget=1.0, normal=None, starts=None, K=None, same=0.95, seed=0, verbose=True, batch=512):
     """A block of `folds` folds. budget: climbs per kept fold; 1 keeps every start of a round, 2 the better
-    half by the statistic on the held-out points Xheld, and so on. starts: climbs per round, default d.
+    half by the statistic on the held-out points Xheld, and so on. normal: basis of the normal subspace;
+    None: PCA's. starts: climbs per round, default d.
     Returns the block, the creases N, c in its whitened normal coordinates, and the folds added per round."""
-    B = Block(X, Xheld, d); K = K or max(20, len(Xheld) // 64); starts = starts or d; sizes = []
+    B = Block(X, Xheld, d, normal); K = K or max(20, len(Xheld) // 64); starts = starts or d; sizes = []
     N, c = torch.zeros(0, d, dtype=torch.float64, device=dev), torch.zeros(0, dtype=torch.float64, device=dev)
     while len(c) < folds:
         t0 = time.time(); _, _, E, Et = B.fit(N, c)
