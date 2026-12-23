@@ -8,7 +8,7 @@ training images fit the block, the other 10,000 are held out (reported only), th
 only used for the numbers printed here.
 
 Error: encode every image as its nearest position on the folded sheet, rebuild it, compare. Share of the test pixel
-variance that is lost. With no folds this is PCA with d components.
+variance that is lost. Compared with PCA with d components.
 """
 import argparse
 import os
@@ -48,7 +48,7 @@ def main():
     if a.gaussian:
         g = torch.Generator(device=FB.dev).manual_seed(a.seed); lam, U = torch.linalg.eigh(torch.cov(Xf.T)); Xf, Xv, Xt = [torch.randn(len(Q), len(lam), generator=g, dtype=torch.float64, device=FB.dev) * lam.clamp(min=0).sqrt() @ U.T for Q in (Xf, Xv, Xt)]; pix_total, pix_lost = float(((Xt - Xt.mean(0)) ** 2).sum()), 0.0
     tot = float(((Xt - Xt.mean(0)) ** 2).sum()); pix = lambda e: (e * tot + pix_lost) / pix_total
-    e0 = pix(FB.fit_block(Xf, 0, a.flat).error(Xt)); spent, last = 0.0, time.time(); print(f"d = {a.flat}, {a.folds} folds, {a.rounds} rounds. PCA {e0:.4f}\nround  test    below PCA  held out  fitting  time without reports", flush=True)
+    e0 = pix(FB.pca_error(Xf, Xt, a.flat)); spent, last = 0.0, time.time(); print(f"d = {a.flat}, {a.folds} folds, {a.rounds} rounds. PCA {e0:.4f}\nround  test    below PCA  held out  fitting  time without reports", flush=True)
 
     def report(r, B):
         nonlocal spent, last

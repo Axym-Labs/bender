@@ -73,13 +73,13 @@ class Block:
 
     def encode(self, X, outer=1, inner=2):
         """The nearest position on the sheet, for points relative to mu. Starts at the normal coordinates, the linear reading that
-        folds and noise disturb least, shrunk towards the middle as far as they are uncertain. `outer` times, what is
+        folds and noise disturb least. `outer` times, what is
         left of the point goes back through the folds, and the d x d system of the piece the position is on is solved by `inner`
         conjugate-gradient steps, each one pass there and one back, preconditioned with the average system of the block.
         Costs outer (2 + 2 inner) passes through the block."""
         out = []
         for x in X.split(25000):
-            t = self.coordinates(x) @ self.shrink
+            t = self.coordinates(x)
             for _ in range(outer):
                 y, on = self.rebuild(t); r = self.back(x - y, on); dt = torch.zeros_like(t); z = r @ self.P; p, rz = z, (r * z).sum(1, keepdim=True)
                 for _ in range(inner):
@@ -120,7 +120,6 @@ class Block:
         W = torch.cholesky_solve(R, root(G, ridge)); F = torch.linalg.solve(G[:e, :e], torch.cat([G[:e, e:], R[:e]], 1)); k = G.shape[1] - e; bend = G[e:, e:] - G[e:, :e] @ F[:, :k]; V = W[e:]
         left = sum(gram(x - z, x - z) for x, z in ((X[i:i + chunk], self.features(T[i:i + chunk]) @ W.float()) for i in range(0, len(X), chunk)))
         S = (V.T @ bend @ V + left) / len(X); Q = torch.linalg.qr(torch.linalg.solve(S + 1e-6 * torch.trace(S) / len(S) * eye(len(S)), F[1:, k:].T))[0]
-        slope = F[1:, k:]; sure = slope @ torch.linalg.solve(S + 1e-6 * torch.trace(S) / len(S) * eye(len(S)), slope.T); self.shrink = torch.linalg.solve(sure + eye(d), sure).T.float()      # how sure the normal coordinates are, against the spread 1 of the positions
         W = W - W @ Q @ Q.T; W[:e] += torch.linalg.solve(G[:e, :e], R[:e] @ Q) @ Q.T; self.normal, W = Q.float(), W.float(); self.b, self.L, self.V = W[0], W[1:e], W[e:]
         on = (T[:25000] @ self.N.T > self.c).float(); H = self.average_system(on).double(); self.P = torch.linalg.inv(H + 1e-9 * torch.trace(H) * eye(d)).float()
 
@@ -167,16 +166,18 @@ class Block:
 
 
 def fit_block(X, folds, d, rounds=160, seed=0, report=None):
-    """A block of `folds` folds on a sheet of d dimensions, fitted to the points X. rounds: the search budget. folds = 0: PCA.
-    report(round, block) is called after every round."""
-    X, mu, C = centred(X); B = Block(mu, d, seed); lam, U = torch.linalg.eigh(C); T = X @ (U[:, -d:] / lam[-d:].sqrt()).float()
-    if folds:
-        B.start(X, T, folds)
-    else:
-        B.N, B.c = torch.zeros(0, d, device=dev), torch.zeros(0, device=dev); rounds = 0
-    B.fit(X, T)
+    """A block of `folds` folds on a sheet of d dimensions, fitted to the points X. The sheet starts flat, along d random
+    directions. A round: place the points on the sheet, regress the sheet on their positions, turn all creases, regress again.
+    rounds: the search budget. report(round, block) is called after every round."""
+    X, mu, C = centred(X); B = Block(mu, d, seed); R = torch.linalg.qr(torch.randn(len(C), d, generator=B.g, device=dev, dtype=torch.float64))[0]
+    T = X @ (R @ torch.linalg.inv(torch.linalg.cholesky(R.T @ C @ R)).T).float(); B.start(X, T, folds); B.fit(X, T)
     for i in range(1, rounds + 1):
-        T = B.encode(X); T = B.whiten(T); B.fit(X, T); B.turn(X, T); B.fit(X, T)
+        T = B.whiten(B.encode(X)); B.fit(X, T); B.turn(X, T); B.fit(X, T)
         if report:
             report(i, B)
     return B
+
+
+def pca_error(X, Xt, d):
+    """share of the variance of Xt that PCA with d components, fitted to X, loses"""
+    X, mu, C = centred(X); U = torch.linalg.eigh(C)[1][:, -d:]; x = f64(Xt) - mu; return float(((x - x @ U @ U.T) ** 2).sum() / ((x - x.mean(0)) ** 2).sum())

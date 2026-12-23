@@ -12,7 +12,7 @@ is in `../foldnet-internal/archive/`.
 ## Setup
 
 ```
-uv sync            # Python >= 3.11, NumPy, torch (GPU)
+uv sync            # Python >= 3.11, NumPy, torch (GPU); --extra analysis for UMAPs
 ```
 
 MNIST is read from `~/main/data/MNIST/raw` (the unzipped idx files); `--data` points elsewhere.

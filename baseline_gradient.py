@@ -30,3 +30,6 @@ for ep in range(1, epochs + 1):
         loss = ((X[ix] - f(X[ix])) ** 2).sum(1).mean(); opt.zero_grad(set_to_none=True); loss.backward(); torch.nn.utils.clip_grad_norm_([A, N, c, V, L, b, B] + K + M + a, 10.0); opt.step(); sch.step()
     if ep % (epochs // 4) == 0:
         with torch.no_grad(): print(f"gradient-trained, " + (f"{P} stacked blocks" if stack else f"{P} passes") + f", epoch {ep} of {epochs}: fitting {ev(X):.4f}, held out {ev(Xv):.4f}, test {ev(Xt):.4f} [{time.time() - t0:.0f} s]", flush=True)
+import os
+if "SAVE" in os.environ:
+    with torch.no_grad(): Q = torch.linalg.qr(B)[0]; torch.save(dict(A=A.data, N=N.data, c=c.data, V=(V - (V @ Q) @ Q.T).data, L=L.data, b=b.data, K=[k_.data for k_ in K], M=[m_.data for m_ in M], a=[a_.data for a_ in a], mu=mu), os.environ["SAVE"])
