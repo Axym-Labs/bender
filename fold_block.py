@@ -1,18 +1,21 @@
 """One strict block of parallel folds, built directly, on the GPU (needs torch: uv sync --extra baselines).
 
-One split for all rounds: the shifts span the D - d lowest-variance principal directions of the data,
-the normals lie in the other d, so n_j . v_i = 0 for every pair and the thick coordinates never move.
-The block is  thin = b + L thick + sum_j v_j relu(n_j . thick - c_j).
+All normals lie in the normal subspace (d dimensions), all shifts in the shift subspace, orthogonal to
+it, so n_j . v_i = 0 for every pair and the normal coordinates never move. The block is
+    shift coordinates = b + L normal coordinates + sum_j v_j relu(n_j . normal coordinates - c_j).
+Both subspaces are meant to be chosen from the data; for now they are PCA's (Block.__init__): the top d
+principal directions for the normals, the rest for the shifts.
 
-A round (the four steps of fold_layers.peel_layers, with every start climbed at once):
- 1. start directions: eigenvectors of the thin x thick x thick third moments within cells
- 2. climb the crease statistic from every start
- 3. keep every candidate that passes on held-out points, one per crease; fit all shifts of the block,
-    old and new, in one regression; re-test each new fold on held-out points with all others undone,
-    drop the weakest that fails, refit, until all pass
- 4. the next round looks for creases in what the block leaves of the thin coordinates
+The block has a set number of folds. A round:
+ 1. start directions: eigenvectors of the shift x normal x normal third moments within cells
+ 2. climb the crease statistic from every start; every start gives one fold
+ 3. with a search budget above 1, keep only the best starts / budget of the round, by the statistic on
+    held-out points (more compute per fold, better folds)
+ 4. fit all shifts of the block, old and new, in one regression; the next round looks for creases in
+    what the block leaves of the shift coordinates
 
-crease() is the statistic of kinkc.c (fold_layers.kink) for many candidates in one pass.
+crease() is the statistic of kinkc.c (fold_layers.kink) for many candidates in one pass. In the code T
+and A are the normal coordinates (whitened, and in their own units), Y the shift coordinates.
 """
 import time
 
@@ -26,8 +29,8 @@ f64 = lambda x: torch.as_tensor(x, dtype=torch.float64, device=dev)
 
 
 def crease(T, Y, ci, K, n, c, grad=False, residual=False):
-    """Gain of one hinge relu(s - c), s = n . thick, common to all cells, in the thin coordinates Y, on top of
-    1, s, s^2 fitted in every cell. T: (N, p) whitened thick coordinates, Y: (N, q) whitened thin ones,
+    """Gain of one hinge relu(s - c), s = n . T, common to all cells, in the shift coordinates Y, on top of
+    1, s, s^2 fitted in every cell. T: (N, p) whitened normal coordinates, Y: (N, q) whitened shift coordinates,
     ci: (N, B) cell of every point for each of the B candidates, n: (B, p), c: (B,).
     Returns J (B,), or with grad (J, dJ/dn, dJ/dc), or with residual (J, hinge minus its background (N, B))."""
     B = ci.shape[1]
@@ -70,7 +73,7 @@ def climb(T, Y, ci, K, n, c, iters):
 
 
 def cells(A, At, m, K, g, sub=12000, iters=6, chunk=32):
-    """Cells of the position inside the slice: k-means of the thick coordinates A without their part along
+    """Cells of the position inside the slice: k-means of the normal coordinates A without their part along
     the unit direction m, for each of the B rows of m. Returns the cells of A (N, B) and of At (Nt, B)."""
     As = A[torch.randperm(len(A), generator=g, device=dev)[:sub]]; p = A.shape[1]; out = [], []
     for b0 in range(0, len(m), chunk):
@@ -88,8 +91,8 @@ def cells(A, At, m, K, g, sub=12000, iters=6, chunk=32):
 
 
 def start_directions(T, Y, A, K, g, chunk=64):
-    """Eigenvectors (columns, strongest first) of the sum over thin directions a of M_a^2,
-    M_a = E[thick thick^T thin_a] with thick and thin centred within cells of the thick coordinates."""
+    """Eigenvectors (columns, strongest first) of the sum over shift directions a of M_a^2,
+    M_a = E[T T^T Y_a] with T and Y centred within cells of the normal coordinates."""
     p = T.shape[1]; g0 = cells(A, A[:1], torch.zeros(1, p, device=dev), K, g)[0][:, 0]
     cnt = torch.zeros(K, device=dev).scatter_add(0, g0, torch.ones(len(g0), device=dev)).clamp(min=1)[:, None]
     dm = lambda Q: Q - (torch.zeros(K, Q.shape[1], device=dev).index_add(0, g0, Q) / cnt)[g0]
@@ -100,9 +103,10 @@ def start_directions(T, Y, A, K, g, chunk=64):
     return torch.linalg.eigh(S)[1].flip(1).float()
 
 
-def creases(T, Y, A, Tt, Yt, At, sd, K, starts, seed, z_min, same, batch=512):
-    """Steps 1 to 3a of a round. Returns the kept candidates, best first: normals (k, p) and offsets (k,) in the
-    whitened thick coordinates, their held-out cells (Nt, k), null mean and spread, z; and how many passed."""
+def creases(T, Y, A, Tt, Yt, At, sd, K, starts, keep, seed, same, batch=512):
+    """Steps 1 to 3 of a round: one fold per start, at most `keep` of them, best first by z on the held-out
+    points (Tt, Yt, At), one per crease. Returns normals (k, p) and offsets (k,) in the whitened normal
+    coordinates, and z."""
     g = torch.Generator(device=dev).manual_seed(seed); p = T.shape[1]; grid = torch.linspace(-1.4, 1.4, 15, device=dev)
     Ev = start_directions(T, Y, A, K, g)
     n0 = torch.cat([Ev[:, :min(starts, p)].T, unit(torch.randn(max(starts - p, 0), p, generator=g, device=dev))])    # random starts once the eigenvectors are used up
@@ -115,27 +119,24 @@ def creases(T, Y, A, Tt, Yt, At, sd, K, starts, seed, z_min, same, batch=512):
             c = cs.gather(0, torch.stack([crease(T, Y, ci, K, n, x) for x in cs]).argmax(0)[None])[0]              # the score over c has two peaks: scan again
             n, c, J = climb(T, Y, ci, K, n, c, iters)
         null = torch.stack([crease(Tt, Yt, ct, K, unit(torch.randn(B, p, generator=g, device=dev)), torch.zeros(B, device=dev)) for _ in range(40)])
-        m0, s0 = null.mean(0), null.std(0, correction=0)
-        res.append((n, c, ct, m0, s0, (crease(Tt, Yt, ct, K, n, c) - m0) / s0))
-    n, c, ct, m0, s0, z = [torch.cat(x, dim) for x, dim in zip(zip(*res), (0, 0, 1, 0, 0, 0))]
-    order = [int(i) for i in z.argsort(descending=True) if z[i] >= z_min]; keep = []
-    nn, cc = n.double().cpu().numpy(), c.double().cpu().numpy()
-    for i in order:                                                           # one candidate per crease
-        if not any(abs(nn[i] @ nn[j]) > same and abs(cc[i] - np.sign(nn[i] @ nn[j]) * cc[j]) < 0.3 for j in keep):
-            keep.append(i)
-    return n[keep], c[keep], ct[:, keep], m0[keep], s0[keep], z[keep], len(order)
+        res.append((n, c, (crease(Tt, Yt, ct, K, n, c) - null.mean(0)) / null.std(0, correction=0)))
+    n, c, z = [torch.cat(x) for x in zip(*res)]; nn, cc, kept = n.double().cpu().numpy(), c.double().cpu().numpy(), []
+    for i in z.argsort(descending=True).tolist():                             # one fold per crease
+        if len(kept) < keep and not any(abs(nn[i] @ nn[j]) > same and abs(cc[i] - np.sign(nn[i] @ nn[j]) * cc[j]) < 0.3 for j in kept):
+            kept.append(i)
+    return n[kept], c[kept], z[kept]
 
 
 class Block:
-    """The fixed split of a strict block, and the joint fit of all shifts for given creases.
-    N, c: creases in the whitened thick coordinates (float64 tensors)."""
+    """The two subspaces of a strict block, and the joint fit of all shifts for given creases.
+    N, c: creases in the whitened normal coordinates (float64 tensors)."""
     def __init__(self, X, Xtest, d):
         self.mu = X.mean(0); lam, V = np.linalg.eigh(np.cov(X.T)); self.d = d; q = X.shape[1] - d
         V = V * np.sign(V[np.abs(V).argmax(0), np.arange(V.shape[1])])                                 # fixed signs: saved creases refer to this basis
         self.Vy, self.Vt, self.sd = V[:, :q], V[:, q:], np.sqrt(lam[q:])
         A, At = [f64((Q - self.mu) @ self.Vt) for Q in (X, Xtest)]; sd = f64(self.sd)
-        self.A, self.At, self.T, self.Tt = A.float(), At.float(), (A / sd).float(), (At / sd).float()   # thick coordinates, raw and whitened
-        self.Y, self.Yt = f64((X - self.mu) @ self.Vy), f64((Xtest - self.mu) @ self.Vy)                # thin coordinates
+        self.A, self.At, self.T, self.Tt = A.float(), At.float(), (A / sd).float(), (At / sd).float()   # normal coordinates, raw and whitened
+        self.Y, self.Yt = f64((X - self.mu) @ self.Vy), f64((Xtest - self.mu) @ self.Vy)                # shift coordinates
         one = lambda Q: torch.cat([torch.ones(len(Q), 1, dtype=torch.float64, device=dev), Q], 1)
         self.F, self.Ft = one(A / sd), one(At / sd)                                                     # straight-line background
         self.Fi = torch.linalg.solve(self.F.T @ self.F, self.F.T); self.Cy = self.Fi @ self.Y; self.Yl = self.Y - self.F @ self.Cy
@@ -144,9 +145,9 @@ class Block:
         return torch.relu(F[:, 1:] @ N.T - c)
 
     def fit(self, N, c, ridge=1e-6):
-        """All shifts at once, by least squares on all hinges and the thick coordinates. Returns the shifts
-        (rows, in the thin coordinates), the straight-line part that goes with them, and what is left of
-        the thin coordinates of the fitting and the held-out points."""
+        """All shifts at once, by least squares on all hinges and the normal coordinates. Returns the shifts
+        (rows, in the shift coordinates), the straight-line part that goes with them, and what is left of
+        the shift coordinates of the fitting and the held-out points."""
         if not len(c):
             return torch.zeros(0, self.Y.shape[1], dtype=torch.float64, device=dev), self.Cy, self.Yl, self.Yt - self.Ft @ self.Cy
         R = self.hinges(self.F, N, c); Cr = self.Fi @ R; R0 = R - self.F @ Cr; H = R0.T @ R0
@@ -159,7 +160,7 @@ class Block:
         straight-line part, keep the top d principal directions of the unfolded fitting points, fold back,
         compare with the test points. Share of the test variance that is lost."""
         S = self.fit(N, c, ridge)[0]; s = self.F[:, 1:] @ N.T - c
-        P = lambda Q: torch.cat([f64((Q - self.mu) @ self.Vy), f64((Q - self.mu) @ self.Vt)], 1)       # thin, then thick coordinates
+        P = lambda Q: torch.cat([f64((Q - self.mu) @ self.Vy), f64((Q - self.mu) @ self.Vt)], 1)       # shift, then normal coordinates
         q = self.Y.shape[1]; sd = f64(self.sd); Zf, Zt = torch.cat([self.Y, self.A.double()], 1), P(Xtest)
         if len(c):
             sc = s - s.mean(0); beta = (sc * torch.relu(s)).sum(0) / (sc ** 2).sum(0)
@@ -182,42 +183,18 @@ class Block:
         return out
 
 
-def peel_block(X, Xtest, rounds, d, starts=32, K=None, z_min=8.0, same=0.95, seed=0, verbose=True, info=None, batch=512, thin="white"):
-    """Returns the block, the creases N, c in its whitened thick coordinates, and the folds added per round.
-    thin: how the thin directions count as evidence. 'white': what is left of them, whitened, so every
-    direction counts the same; 'data': in the units of the data, so a direction counts by its variance."""
-    B = Block(X, Xtest, d); K = K or max(20, len(Xtest) // 64); sizes = []
+def peel_block(X, Xheld, folds, d, budget=1.0, starts=None, K=None, same=0.95, seed=0, verbose=True, batch=512):
+    """A block of `folds` folds. budget: climbs per kept fold; 1 keeps every start of a round, 2 the better
+    half by the statistic on the held-out points Xheld, and so on. starts: climbs per round, default d.
+    Returns the block, the creases N, c in its whitened normal coordinates, and the folds added per round."""
+    B = Block(X, Xheld, d); K = K or max(20, len(Xheld) // 64); starts = starts or d; sizes = []
     N, c = torch.zeros(0, d, dtype=torch.float64, device=dev), torch.zeros(0, dtype=torch.float64, device=dev)
-    for it in range(rounds):
+    while len(c) < folds:
         t0 = time.time(); _, _, E, Et = B.fit(N, c)
-        lam, W = torch.linalg.eigh(torch.cov(E.T)); ok = lam > 1e-10 * lam.max()
-        W = W[:, ok] / lam[ok].sqrt() if thin == "white" else torch.eye(E.shape[1], dtype=torch.float64, device=dev) / lam.mean().sqrt()
+        lam, W = torch.linalg.eigh(torch.cov(E.T)); ok = lam > 1e-10 * lam.max(); W = W[:, ok] / lam[ok].sqrt()      # whiten what is left
         Y, Yt = ((E - E.mean(0)) @ W).float(), ((Et - E.mean(0)) @ W).float()
-        n, cn, ct, m0, s0, z, n_pass = creases(B.T, Y, B.A, B.Tt, Yt, B.At, f32(B.sd), K, starts, seed + 7919 * it, z_min, same, batch)
-        on = torch.arange(len(cn), device=dev); k0 = len(c)
-        if len(cn):
-            Na, ca = torch.cat([N, n.double()]), torch.cat([c, cn.double()])
-            R, Rt = B.hinges(B.F, Na, ca), B.hinges(B.Ft, Na, ca)
-            Er = crease(B.Tt, Yt, ct, K, n, cn, residual=True)[1].double()
-            Gt, Bt, dt = Er.T @ Rt, Er.T @ Yt.double(), (Er ** 2).sum(0)
-            R0 = R - B.F @ (B.Fi @ R); HH, HY = R0.T @ R0, R0.T @ Y.double(); eye = torch.eye(len(HH), dtype=torch.float64, device=dev)
-            while len(on):
-                ix = torch.cat([torch.arange(k0, device=dev), k0 + on])
-                Vj = torch.linalg.solve(HH[ix][:, ix] + 1e-6 * torch.trace(HH) / len(HH) * eye[ix][:, ix], HY[ix])
-                Gn = Gt[on][:, ix].clone(); Gn[torch.arange(len(on)), k0 + torch.arange(len(on))] = 0.0
-                zj = (((Bt[on] - Gn @ Vj) ** 2).sum(1) / dt[on] - m0[on]) / s0[on]
-                w = int(zj.argmin())
-                if zj[w] >= z_min:
-                    break
-                on = torch.cat([on[:w], on[w + 1:]])
-        if not len(on):
-            if verbose:
-                print(f"  round {it + 1}: no fold passes: stop  [{time.time() - t0:.0f}s]", flush=True)
-            break
-        N, c = torch.cat([N, n[on].double()]), torch.cat([c, cn[on].double()]); sizes.append(len(on))
-        if info is not None:
-            info.append(dict(z=zj.cpu().numpy(), n_pass=n_pass, n_distinct=len(cn), n_kept=len(on), seconds=time.time() - t0))
+        n, cn, z = creases(B.T, Y, B.A, B.Tt, Yt, B.At, f32(B.sd), K, starts, min(max(round(starts / budget), 1), folds - len(c)), seed + 7919 * len(sizes), same, batch)
+        N, c = torch.cat([N, n.double()]), torch.cat([c, cn.double()]); sizes.append(len(cn))
         if verbose:
-            print(f"  round {it + 1}: {n_pass} of {starts} starts pass, {len(cn)} distinct, {len(on)} kept after the joint fit (z {zj.min():.0f} to {zj.max():.0f}); "
-                  f"{len(c)} folds  [{time.time() - t0:.1f}s]", flush=True)
+            print(f"  round {len(sizes)}: {len(cn)} of {starts} starts kept (z {z.min():.0f} to {z.max():.0f}); {len(c)} folds  [{time.time() - t0:.1f}s]", flush=True)
     return B, N, c, sizes

@@ -10,7 +10,7 @@ Requirements, progress and the handoff notes are in `../foldnet-internal/01_expl
 ## Setup
 
 ```
-uv sync            # Python >= 3.11, NumPy, SciPy; gcc is needed for kinkc.c
+uv sync --extra baselines   # Python >= 3.11, NumPy, SciPy, torch; gcc is needed for kinkc.c
 ```
 
 `data/mnist/` (not tracked) holds the unzipped MNIST files `train-images.idx3-ubyte` and
@@ -19,24 +19,29 @@ uv sync            # Python >= 3.11, NumPy, SciPy; gcc is needed for kinkc.c
 ## Run
 
 ```
-./run.sh run_controls.py folded                                       # known folds, about 8 min
-./run.sh run_controls.py foldfree                                     # fold-free data, about 4 min
-./run.sh run_mnist.py data/mnist --flat 50 --layers 40 --save d50.pkl # about 14 min on 2 cores
-./run.sh mnist_unfold.py data/mnist --flat 50                         # gradient-trained baseline
+./run.sh run_controls.py folded --block --budget 4       # known folds, strict block, seconds
+./run.sh run_controls.py foldfree --block                # fold-free data
+./run.sh run_mnist.py data/mnist --flat 50 --folds 2000 --budget 1   # the standard run, about 1 min on the GPU
+./run.sh baseline_gradient.py data/mnist --flat 50 --units 2000      # gradient-trained reference
 ```
 
-Run the controls before every MNIST run. `--quick` runs the first case of each control only.
+The standard run builds one strict block of 2,000 folds in pixel space with `d` = 50. `--budget` is the
+search budget: climbs per kept fold. The block code (`fold_block.py`) and the references need torch
+(`uv sync --extra baselines`). `run_mnist.py --method layers` and `run_controls.py` without `--block` run
+the earlier CPU method (`peel_layers`).
 
 ## Files
 
 | File | Content |
 |---|---|
-| `fold_layers.py` | Main code: `peel_layers`, `one_block`, and `peel_free` for overhanging sheets |
+| `fold_block.py` | Main code: one strict block of a set number of folds, built directly, on the GPU |
+| `fold_layers.py` | Earlier CPU method: `peel_layers`, `one_block`, and `peel_free` for overhanging sheets |
 | `kinkc.c` | The crease statistic in C, compiled on first import |
 | `fold_slices.py` | `refold`, `reconstruction_error` (the metric), `whitener`, `crease_profile`, and the older one-fold-per-round methods |
 | `sheet_controls.py` | Generators for sheets with known folds, including overhanging ones |
-| `run_mnist.py` | MNIST: fold layers + PCA against plain PCA |
+| `run_mnist.py` | MNIST in pixel space: block + PCA against plain PCA |
 | `run_controls.py` | Folded, fold-free and overhanging controls |
-| `mnist_unfold.py` | Gradient-trained single layer, the baseline |
+| `baseline_gradient.py` | Gradient-trained layer of the same architecture in pixel space, the reference |
+| `mnist_unfold.py` | Earlier gradient-trained single layer (NumPy, top 100 principal components) |
 | `fold_unscramble_samples.py` | Gradient-trained layer on synthetic data, one shift direction |
 | `fold_peel_samples.py` | Geometric peeling for low sheet dimension; imported by `fold_slices.py` |
