@@ -50,6 +50,7 @@ def main():
     ap.add_argument("--method", choices=["layers", "block", "free"], default="layers", help="layers: peel_layers, a new split every round, then one_block; "
                     "block: fold_block.peel_block, the strict block built directly, on the GPU; free: peel_free (n and v in any direction)")
     ap.add_argument("--every", type=int, default=1, help="block: report the error every so many rounds"); ap.add_argument("--save")
+    ap.add_argument("--z-min", type=float, default=8.0, help="block: held-out z a fold needs to be kept; -inf keeps every climbed start")
     ap.add_argument("--thin", choices=["white", "data"], default="white", help="block: see fold_block.peel_block"); ap.add_argument("--check", action="store_true", help="block: recompute the final error with the NumPy metric")
     ap.add_argument("--threads", type=int, default=os.cpu_count()); ap.add_argument("--verbose", action="store_true")
     a = ap.parse_args(); d = a.flat
@@ -61,7 +62,7 @@ def main():
     undo = lambda Q, o: Q - np.maximum(Q @ np.array([x[0] for x in o]).T - np.array([x[1] for x in o]), 0) @ np.array([x[2] for x in o])
     if a.method == "block":
         import fold_block as FB
-        B, N, c, sizes = FB.peel_block(Xf, Xv, a.rounds, d, starts=a.starts, verbose=a.verbose, info=info, thin=a.thin); dt = time.time() - t0
+        B, N, c, sizes = FB.peel_block(Xf, Xv, a.rounds, d, starts=a.starts, verbose=a.verbose, info=info, thin=a.thin, z_min=a.z_min); dt = time.time() - t0
         if a.save:
             pickle.dump(dict(N=N.cpu().numpy(), c=c.cpu().numpy(), sizes=sizes, flat=d, pcs=Xf.shape[1], info=info), open(a.save, "wb"))
         print(f"flat dimension {d}; strict block built directly, {len(sizes)} rounds, {sum(sizes)} folds, {dt:.0f} s\n{head}"); line("PCA", 0, e0)
