@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Gradient-trained reference for one block in pixel space (needs torch: uv sync --extra baselines).
+"""Gradient-trained reference for one block in pixel space.
 
-    python baseline_gradient.py DATA_DIR --flat 50 --units 200 2000 16000
+    python baseline_gradient.py --flat 50 --units 200 2000 16000
 
 One strict block with PCA's split is a one-hidden-layer ReLU network from the d thick principal
 coordinates to the thin ones: thin = b + sum_j v_j relu(n_j . thick - c_j). Here the same network is
@@ -19,17 +19,17 @@ import time
 import numpy as np
 import torch
 
-from run_mnist import load
+from run_mnist import DATA, load
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("data"); ap.add_argument("--flat", type=int, nargs="+", default=[50]); ap.add_argument("--units", type=int, nargs="+", default=[200])
+    ap.add_argument("--data", default=DATA); ap.add_argument("--flat", type=int, nargs="+", default=[50]); ap.add_argument("--units", type=int, nargs="+", default=[200])
     ap.add_argument("--depth", type=int, default=1, help="hidden layers"); ap.add_argument("--epochs", type=int, default=300)
     ap.add_argument("--lr", type=float, default=1e-3); ap.add_argument("--batch", type=int, default=256); ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--learn-split", action="store_true")
     a = ap.parse_args(); dev = "cuda" if torch.cuda.is_available() else "cpu"
-    Xf, Xv, Xt, pix_total, pix_lost = load(a.data, None)
+    Xf, Xv, Xt, pix_total, pix_lost = load(a.data)
     mu = Xf.mean(0); lam, V = np.linalg.eigh(np.cov((Xf - mu).T)); lam, V = lam[::-1], V[:, ::-1]
     Pf, Pv, Pt = [torch.tensor((Q - mu) @ V, dtype=torch.float32, device=dev) for Q in (Xf, Xv, Xt)]
     bands = [(0, 100), (100, 200), (200, 300), (300, Xf.shape[1])]

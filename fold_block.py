@@ -1,4 +1,4 @@
-"""One strict block of parallel folds, built directly, on the GPU (needs torch: uv sync --extra baselines).
+"""One strict block of parallel folds, built forward: found from statistics of the data, on the GPU.
 
 All normals lie in the normal subspace (d dimensions), all shifts in the shift subspace, orthogonal to
 it, so n_j . v_i = 0 for every pair and the normal coordinates never move. The block is
@@ -14,7 +14,7 @@ The block has a set number of folds. A round:
  4. fit all shifts of the block, old and new, in one regression; the next round looks for creases in
     what the block leaves of the shift coordinates
 
-crease() is the statistic of kinkc.c (fold_layers.kink) for many candidates in one pass. In the code T
+crease() evaluates the statistic for many candidates in one pass. In the code T
 and A are the normal coordinates (whitened, and in their own units), Y the shift coordinates.
 """
 import time
@@ -156,7 +156,7 @@ class Block:
         return S, L, self.Yl - R0 @ S, self.Yt - self.Ft @ L - self.hinges(self.Ft, N, c) @ S
 
     def error(self, N, c, Xtest, ridge=1e-6):
-        """The metric of fold_slices.reconstruction_error for this block: undo every hinge minus its own
+        """The metric (sheet_controls.reconstruction_error) for this block: undo every hinge minus its own
         straight-line part, keep the top d principal directions of the unfolded fitting points, fold back,
         compare with the test points. Share of the test variance that is lost."""
         S = self.fit(N, c, ridge)[0]; s = self.F[:, 1:] @ N.T - c
@@ -173,7 +173,7 @@ class Block:
         return float(((Zh - Zt) ** 2).sum() / ((Zt - Zt.mean(0)) ** 2).sum())
 
     def ops(self, N, c, ridge=1e-6):
-        """The block as undo operations for fold_slices.refold / reconstruction_error (NumPy): every hinge
+        """The block as undo operations for sheet_controls.refold / reconstruction_error (NumPy): every hinge
         minus its own straight-line part, as two folds. They all commute."""
         S = self.fit(N, c, ridge)[0].cpu().numpy(); s = (self.F[:, 1:] @ N.T - c); sc = s - s.mean(0)
         beta = ((sc * torch.relu(s)).sum(0) / (sc ** 2).sum(0)).cpu().numpy(); N, c, out = N.cpu().numpy(), c.cpu().numpy(), []

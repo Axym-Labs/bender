@@ -3,9 +3,6 @@ __pycache__/
 .venv
 .pytest_cache/
 .ruff_cache/
-# compiled crease statistic (built from kinkc.c on first import)
-libkink_*.so*
-# saved folds and data links
+# saved folds
 *.pkl
 *.npy
-data/
