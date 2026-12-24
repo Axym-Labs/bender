@@ -2,8 +2,8 @@
 """Controls with known truth for the block. Every change to the method should pass these before MNIST is
 run again.
 
-    python run_controls.py folded      # sheets with known folds: does the error reach that of the true folds?
-    python run_controls.py foldfree    # data without folds: the error must not fall below PCA's (last case is a known failure)
+    python controls.py folded      # sheets with known folds: does the error reach that of the true folds?
+    python controls.py foldfree    # data without folds: the error must not fall below PCA's (last case is a known failure)
     --cases 0 3 runs these cases only; the cases are independent and can run side by side.
 
 The folded sheets have all normals in the sheet and all shifts off it, the assumption of one block. In
@@ -14,13 +14,18 @@ import argparse
 import time
 
 import numpy as np
+import torch
 
-import fold_block as FB
-import sheet_controls as SC
+import blocks
+import controls_sheets as SC
 
 FOLDED = [("uniform", 50, 10, {}), ("clusters", 50, 10, {}), ("sparse", 50, 10, {}), ("uniform", 20, 10, {}),
           ("uniform", 50, 30, dict(spectrum=5.0 * np.arange(1, 51) ** -0.75, off_share=0.095)),
           ("uniform", 50, 10, dict(off_share=0.3)), ("uniform", 50, 10, dict(off_share=0.6)), ("clusters", 50, 10, dict(off_share=0.6)), ("sparse", 50, 10, dict(off_share=0.6))]
+
+
+def fit(X, numbers, folds, a):
+    return blocks.fit_block(X, numbers=numbers, folds=folds, seed=a.seed, **(blocks.dense(X.shape[1]) | dict(rounds=a.rounds)))
 
 
 def folded(i, a):
@@ -31,10 +36,10 @@ def folded(i, a):
         S.append(Yt @ n - c)
         for Q in (Yf, Yt):
             Q -= np.maximum(Q @ n - c, 0)[:, None] * u
-    t0 = time.time(); B = FB.fit_block(Xf, 40 * k, d, a.rounds, a.seed); dt = time.time() - t0
-    found = (np.abs(np.corrcoef((Xt @ B.ambient()[0].cpu().numpy().T).T, np.array(S))[:len(B.c), len(B.c):]).max(0) > 0.95).sum()
+    t0 = time.time(); B = fit(Xf, d, 40 * k, a); dt = time.time() - t0
+    found = (np.abs(np.corrcoef((Xt @ ((B.read @ B.N[0]).double()).cpu().numpy()).T, np.array(S))[:len(B.c), len(B.c):]).max(0) > 0.95).sum()
     print(f"{i} {kind}, d={d}, {k} folds, {share:.2f} of the variance off the sheet: error PCA {SC.reconstruction_error(Xf, Xt, Xt, [], d):.5f} -> block {B.error(Xt):.5f}, "
-          f"true folds undone, then PCA {SC.reconstruction_error(Yf, Yt, Xt, folds[::-1], d):.5f}; found {found} of {k}; normal subspace shares {float(((B.normal.double().T @ FB.f64(A)) ** 2).sum()):.1f} of {d} dimensions with the sheet ({dt:.0f} s)", flush=True)
+          f"true folds undone, then PCA {SC.reconstruction_error(Yf, Yt, Xt, folds[::-1], d):.5f}; found {found} of {k}; normal subspace shares {float(((B.normal.double().T @ torch.as_tensor(A, device=blocks.dev)) ** 2).sum()):.1f} of {d} dimensions with the sheet ({dt:.0f} s)", flush=True)
 
 
 rng = np.random.default_rng(7); A = np.linalg.qr(np.random.default_rng(11).normal(size=(100, 50)))[0]
@@ -49,7 +54,7 @@ FOLDFREE = [("flat uniform sheet", lambda n: rng.uniform(-1.7, 1.7, (n, 50)) @ A
 
 
 def foldfree(i, a):
-    name, f = FOLDFREE[i]; Xf, Xt = f(50000), f(10000); B = FB.fit_block(Xf, 100, 50, a.rounds, a.seed)
+    name, f = FOLDFREE[i]; Xf, Xt = f(50000), f(10000); B = fit(Xf, 50, 100, a)
     print(f"{i} {name}: error PCA {SC.reconstruction_error(Xf, Xt, Xt, [], 50):.5f} -> block {B.error(Xt):.5f} (right answer: no gain; a sheet can gain a little by winding through a cloud)", flush=True)
 
 
