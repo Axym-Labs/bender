@@ -130,7 +130,7 @@ class Block:
         Q = torch.linalg.qr(torch.linalg.solve(S + 1e-5 * torch.trace(S) / C * eye(C), F[1:].T))[0]; W = W - W @ Q @ Q.T; own = 1 + self.maps.window // 2 * (M + self.folds); W[0] += F[0] @ Q @ Q.T; W[own:own + M] += F[1:] @ Q @ Q.T
         w = W[1:].reshape(self.maps.window, M + self.folds, C).float(); self.b, self.L, self.V = W[0].float(), w[:, :M], w[:, M:]
         self.normal, self.read, self.middle, self.line, self.rest = Q.float(), (Q @ torch.linalg.inv(F[1:] @ Q)).float(), F[0].float(), F[1:].float(), S.diagonal().float()
-        t = T[:max(1000, 25000 // self.maps.locations)]; y, on = self.decode(t); self.left = float(((X[:len(t)] - y) ** 2).mean()); self.measure(T)
+        t = T[:max(1000, 25000 // self.maps.locations)]; y, on = self.decode(t); self.left = float(((X[:len(t)] - y) ** 2).mean()); return self.measure(T)
 
     def add_folds(self, T, k):
         """k folds with creases in random directions, each through the t around a random location"""
@@ -160,12 +160,13 @@ class Block:
 
     def measure(self, T):
         """Origin and units of the code, the sheet carried along: 0 is the mean of the codes T, and a step of length 1 moves the image by 1, on average over images and
-        directions. The average of J J' (J: slope of the sheet) is then the identity, estimated from random probes."""
+        directions. The average of J J' (J: slope of the sheet) is then the identity, estimated from random probes. Returns m, A: the new code is (t - m) A."""
         q = self.maps.rows(T).double(); m, C = q.mean(0), torch.cov(q.T); t = T[:max(1000, 25000 // self.maps.locations)]; on = self.activations(t)[1]; z = torch.randn(t.shape, generator=self.g, device=dev); z = z if self.maps.locations > 1 else torch.linalg.qr(z)[0] * len(z) ** 0.5
-        H = gram(self.maps.rows(z), self.maps.rows(self.back(self.slope(z, on), on))) / (len(z) * self.maps.locations); A = torch.linalg.cholesky((H + H.T) / 2); self.spread = A.T @ C @ A; Ai, A, m = torch.linalg.inv(A).float(), A.float(), m.float()          # new code: (t - m) A
+        H = gram(self.maps.rows(z), self.maps.rows(self.back(self.slope(z, on), on))) / (len(z) * self.maps.locations); A = torch.linalg.cholesky((H + H.T) / 2); self.spread = A.T @ C @ A; Ai, A, m = torch.linalg.inv(A).float(), A.float(), m.float()        
         self.b, self.L = self.b + (m @ self.L).sum(0), Ai @ self.L; self.middle, self.line = self.middle + m @ self.line, Ai @ self.line; self.read = self.read @ A
         if self.folds:
             a = torch.cat([(Ai @ self.N).reshape(-1, self.folds).T, (self.c - (m @ self.N).sum(0))[:, None]], 1); self.V = self.V * self.set_creases(a)[None, :, None]
+        return m, A
 
     # ---------------------------------------------------------------- saving
     def state(self):
