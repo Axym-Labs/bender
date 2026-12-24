@@ -39,6 +39,7 @@ Run the controls after every change to the method.
 | `blocks/maps.py` | How weights act on images: `Dense` (one location) and `Conv` (patches, weights shared over locations) |
 | `densities/` | Densities of the codes, each with sampling and, if it can guide the encoder, its score: standard normal, mixture of Gaussians, autoregressive mixture for feature maps |
 | `baselines/gradient.py` | The same block, dense or convolutional, trained by gradients; also stacked blocks as encoder |
+| `baselines/autoencoder.py` | An ordinary convolutional autoencoder with a code of the same size |
 | `baselines/pca.py` | PCA |
 | `run.py` | Fit a network to MNIST or CIFAR-100 and compare it with PCA |
 | `controls.py`, `controls_sheets.py` | Controls with known truth: sheets with known folds, and data without folds |

@@ -40,13 +40,21 @@ class Mixture:
         x = (self.m[j] + (self.L[j] @ e[:, :, None])[..., 0])[:, q:].float(); return x if q else x.reshape(n, *self.shape)
 
     def score(self, T):
-        t = T.flatten(1).to(f64); r = self.parts(T).softmax(1); return -sum(r[:, j:j + 1] * ((t - self.m[j]) @ self.Li[j].T @ self.Li[j]) for j in range(len(self.w))).float().reshape(T.shape)
+        """T may hold only the first coordinates"""
+        t = T.flatten(1).to(f64); q = t.shape[1]; r = self.parts(T).softmax(1); Li = self.Li[:, :q, :q]; return -sum(r[:, j:j + 1] * ((t - self.m[j, :q]) @ Li[j].T @ Li[j]) for j in range(len(self.w))).float().reshape(T.shape)
+
+    def curved(self, r, last=0):
+        """sum over Gaussians of share r x inverse covariance, a matrix for every row of r; last: only of the last coordinates given the others"""
+        k, d = self.m.shape; Li = self.Li[:, -last:]; K = (Li.transpose(1, 2) @ Li).float(); return K[0] if k == 1 else (r.float() @ K.reshape(k, -1)).reshape(-1, d, d)
 
     def curvature(self, T):
         """with the share every Gaussian has in a code held fixed, which keeps it positive"""
-        k, d = self.m.shape; K = (self.Li.transpose(1, 2) @ self.Li).float(); A = K[0] if k == 1 else (self.parts(T).softmax(1).float() @ K.reshape(k, -1)).reshape(-1, d, d); return lambda p: (p.flatten(1)[:, None] @ A)[:, 0].reshape(p.shape)
+        A = self.curved(self.parts(T).softmax(1)); return lambda p: (p.flatten(1)[:, None] @ A)[:, 0].reshape(p.shape)
+
+    def overall(self):
+        """one Gaussian with the mean and covariance of the mixture"""
+        m = self.w @ self.m; S = torch.einsum("k,kab->ab", self.w, self.S) + (self.w[:, None] * self.m).T @ self.m - m[:, None] * m; return Mixture.__new__(Mixture).set(self.w.new_ones(1), m[None], S[None])
 
     def preconditioner(self, H, s2):
         """approximate inverse of H + s2 x curvature, H being the average system of one location; with the overall covariance"""
-        d = self.m.shape[1]; m = self.w @ self.m; S = torch.einsum("k,kab->ab", self.w, self.S) + (self.w[:, None] * self.m).T @ self.m - m[:, None] * m; one = torch.eye(d // len(H), dtype=f64, device=H.device)
-        P = torch.linalg.inv(torch.kron(H, one) + s2 * torch.linalg.inv(S)).float(); return lambda r: (r.flatten(1) @ P).reshape(r.shape)
+        K = self.overall().curved(None).to(f64); P = torch.linalg.inv(torch.kron(H, torch.eye(len(K) // len(H), dtype=f64, device=H.device)) + s2 * K).float(); return lambda r: (r.flatten(1) @ P).reshape(r.shape)

@@ -31,13 +31,13 @@ class Config:
     turned: float = 0.5                 # share of them used to turn the creases
     density: str = "mixture"            # mixture (over the whole code) or autoregressive (over a feature map, location by location)
     components: int = 100
-    prior: str = "standard"             # what the encoder assumes of the codes of noisy or incomplete images: standard (independent), gaussian (full covariance), density
+    prior: str = "standard"             # what the encoder assumes of the codes of noisy or incomplete images: standard (independent), gaussian (the density with one Gaussian), density
     seed: int = 0
 
     @classmethod
     def preset(cls, block, **change):
         """the standard setup of a dense or convolutional block"""
-        conv = dict(latent=4, folds=500, rounds=60, flat=10, sample=10000, turned=0.2, density="autoregressive"); return cls(**(dict(block=block) | (conv if block == "conv" else {}) | change))
+        conv = dict(latent=4, folds=500, rounds=60, flat=10, sample=10000, turned=0.2, density="autoregressive", prior="density"); return cls(**(dict(block=block) | (conv if block == "conv" else {}) | change))
 
 
 class FoldNet:
@@ -62,8 +62,8 @@ class FoldNet:
         self.block = fit_block(X, self.maps, c.latent, c.folds, c.rounds, c.sample, c.turned, c.flat, c.seed, c.passes, c.cg_steps, report and tell); return self
 
     def fit_density(self, X):
-        c, T = self.config, self.encode(X); self.density = (AutoregressiveMixture if c.density == "autoregressive" else Mixture)(T, c.components, seed=c.seed)
-        self.prior = dict(standard=lambda: StandardNormal(T), gaussian=lambda: Mixture(T, 1), density=lambda: self.density)[c.prior](); return self
+        c, T = self.config, self.encode(X); kind = AutoregressiveMixture if c.density == "autoregressive" else Mixture; self.density = kind(T, c.components, seed=c.seed)
+        self.prior = dict(standard=lambda: StandardNormal(T), gaussian=lambda: kind(T, 1), density=lambda: self.density)[c.prior](); return self
 
     # ---------------------------------------------------------------- modes of operation
     def encode(self, X, **how):
