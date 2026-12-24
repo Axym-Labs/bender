@@ -1,67 +1,59 @@
-"""One strict block of parallel folds, the same at every place of an image.
+"""One strict block of parallel folds, the same at every place of an image: two convolutions.
 
-An image is a map of places, G x G, `stride` pixels apart, with C = colours x stride^2 channels each. A position is a map t of M numbers per place.
-The sheet is
-    g(t) = b + t * L + sum_j v_j * relu(n_j * t - c_j)          (* : convolution over places, wrapped around at the borders)
-Folds read the map t in a window of 3 x 3 places; the windows of L and v_j in the image may have any size and overlap. No fold changes t, so
-all folds commute. At every place, every shift is exactly perpendicular to the filters that t is read with, so the block can be undone.
+With a stride of p pixels an image is a map of G x G places with C = colours x p^2 channels each. A position is a map t of M numbers per place. The
+sheet is
+    g(t) = b + conv(t, L) + conv(relu(conv(t, n) - c), V),
+all kernels 3 x 3 places, so windows overlap in the image; places outside the image count as zero. Folds read t, and no fold changes t, so all folds
+commute. t is read from M directions of the channels of its own place (normal): there, the image depends on the t of that place alone, along a straight line.
+All shifts V are exactly perpendicular to these directions, so the block can be undone.
 
-Everything that repeats over places splits into independent parts per spatial frequency: the regression of the shifts, the normal
-subspace, the linear reading, the average system of the encoder. Otherwise as fold_block.py.
+Encoding, fitting and the reasons for both are those of fold_block.py; every place of every image counts as a point.
 """
 import torch
+import torch.nn.functional as nn
 
-from fold_block import dev
+from fold_block import dev, root
+
+f64 = torch.float64
 
 
 class ConvBlock:
     def __init__(self, stride=4, numbers=4, size=32, colours=3, seed=0):
-        self.p, self.M, self.G, self.C = stride, numbers, size // stride, colours * stride ** 2; self.g = torch.Generator(device=dev).manual_seed(seed); self.size, self.colours = size, colours
-        self.w = torch.full((self.G // 2 + 1,), 2.0, device=dev); self.w[0] = 1.0; self.w[-1] = 1.0 if self.G % 2 == 0 else 2.0                                      # how often each stored frequency counts
-        self.N, self.c = torch.zeros(0, 9 * numbers, device=dev), torch.zeros(0, device=dev)
+        self.p, self.M, self.G, self.C, self.size, self.colours = stride, numbers, size // stride, colours * stride ** 2, size, colours; self.g = torch.Generator(device=dev).manual_seed(seed)
+        self.N, self.c = torch.zeros(0, numbers, 3, 3, device=dev), torch.zeros(0, device=dev)
 
-    # ---------------------------------------------------------------- places, windows, frequencies
     def places(self, X):
-        G, p = self.G, self.p; return X.reshape(-1, self.colours, G, p, G, p).permute(0, 2, 4, 1, 3, 5).reshape(-1, G, G, self.C)
+        """images as rows of pixels -> maps (n, C, G, G)"""
+        G, p = self.G, self.p; return X.reshape(-1, self.colours, G, p, G, p).permute(0, 1, 3, 5, 2, 4).reshape(-1, self.C, G, G)
 
     def pixels(self, P):
-        G, p = self.G, self.p; return P.reshape(-1, G, G, self.colours, p, p).permute(0, 3, 1, 4, 2, 5).reshape(-1, self.colours * self.size ** 2)
-
-    F = staticmethod(lambda a: torch.fft.rfft2(a, dim=(1, 2), norm="ortho"))
-    I = lambda self, a: torch.fft.irfft2(a, s=(self.G, self.G), dim=(1, 2), norm="ortho")
-    around = [(a, b) for a in (-1, 0, 1) for b in (-1, 0, 1)]
-
-    def window(self, t):
-        """for every place the numbers of its 3 x 3 surroundings"""
-        return torch.cat([torch.roll(t, s, (1, 2)) for s in self.around], 3)
-
-    def unwindow(self, q):
-        """the transpose of window"""
-        return sum(torch.roll(a, (-s[0], -s[1]), (1, 2)) for a, s in zip(q.split(self.M, 3), self.around))
+        G, p = self.G, self.p; return P.reshape(-1, self.colours, p, p, G, G).permute(0, 1, 4, 2, 5, 3).reshape(-1, self.colours * self.size ** 2)
 
     # ---------------------------------------------------------------- the block
     def folds(self, t):
-        s = self.window(t) @ self.N.T - self.c; on = (s > 0).float(); return s * on, on
+        s = nn.conv2d(t, self.N, padding=1) - self.c[:, None, None]; on = (s > 0).to(t.dtype); return s * on, on
 
     def decode(self, t):
-        h, on = self.folds(t); y = torch.einsum("nabm,abmc->nabc", self.F(t), self.L)
-        if len(self.c):
-            y = y + torch.einsum("nabk,abkc->nabc", self.F(h - self.h0), self.V)
-        return self.b + self.I(y), on
+        """g(t), and which folds are on at which place"""
+        y = self.b[:, None, None] + nn.conv2d(t, self.L, padding=1)
+        if not len(self.c):
+            return y, None
+        h, on = self.folds(t); return y + nn.conv2d(h, self.V, padding=1), on
 
     def back(self, r, on):
-        f = self.F(r); q = self.I(torch.einsum("nabc,abmc->nabm", f, self.L.conj()))
-        return q if not len(self.c) else q + self.unwindow((self.I(torch.einsum("nabc,abkc->nabk", f, self.V.conj())) * on) @ self.N)
+        """r projected onto the slopes of the sheet: the block run backwards"""
+        q = nn.conv_transpose2d(r, self.L, padding=1); return q if on is None else q + nn.conv_transpose2d(nn.conv_transpose2d(r, self.V, padding=1) * on, self.N, padding=1)
 
     def slope(self, p, on):
-        y = torch.einsum("nabm,abmc->nabc", self.F(p), self.L); return self.I(y if not len(self.c) else y + torch.einsum("nabk,abkc->nabc", self.F((self.window(p) @ self.N.T) * on), self.V))
+        y = nn.conv2d(p, self.L, padding=1); return y if on is None else y + nn.conv2d(nn.conv2d(p, self.N, padding=1) * on, self.V, padding=1)
 
     def coordinates(self, x):
-        return self.I(torch.einsum("nabc,abcm->nabm", self.F(x - self.b), self.read))
+        """t as read from the channels of its own place; exact on the sheet"""
+        return torch.einsum("ncab,cm->nmab", x - self.b[:, None, None], self.read)
 
-    def encode(self, X, outer=1, inner=2, chunk=2000):
-        """X: images as places. As fold_block.Block.encode, for the whole map of an image at once."""
-        out, dot = [], lambda a, b: (a * b).sum((1, 2, 3), keepdim=True); pre = lambda r: self.I(torch.einsum("nabm,abmk->nabk", self.F(r), self.P))
+    def encode(self, X, outer=1, inner=2, chunk=1000):
+        """the nearest position on the sheet for the whole map at once, as fold_block.Block.encode"""
+        out, dot, pre = [], lambda a, b: (a * b).sum((1, 2, 3), keepdim=True), lambda r: torch.einsum("nmab,mk->nkab", r, self.P)
         for x in X.split(chunk):
             t = self.coordinates(x)
             for _ in range(outer):
@@ -72,75 +64,87 @@ class ConvBlock:
             out.append(t)
         return torch.cat(out)
 
-    def lost(self, X, chunk=2000, **k):
-        """squared error after encoding and decoding, over the squared images (which are relative to the mean image)"""
+    def error(self, X, chunk=1000, **k):
+        """squared error after encoding and decoding, over the squared images (relative to the mean image)"""
         return float(sum(((x - self.decode(self.encode(x, **k))[0]) ** 2).double().sum() for x in X.split(chunk)) / (X ** 2).double().sum())
 
-    def unfold(self, x, sign=-1.0):
-        """undo the folds: exact, they depend on the numbers read alone and move only what is not read"""
-        h = self.folds(self.coordinates(x))[0]; return x + sign * self.I(torch.einsum("nabk,abkc->nabc", self.F(h - self.h0), self.V))
+    def unfold(self, x):
+        return x - nn.conv2d(self.folds(self.coordinates(x))[0], self.V, padding=1)
 
     def fold(self, x):
-        return self.unfold(x, 1.0)
+        return x + nn.conv2d(self.folds(self.coordinates(x))[0], self.V, padding=1)
 
     # ---------------------------------------------------------------- the regressions
-    def fit(self, X, T, ridge=1e-6, chunk=2000):
-        M, k = self.M, len(self.c); z64 = torch.complex128; self.b = X.mean((0, 1, 2)); self.h0 = sum(self.folds(t)[0].sum((0, 1, 2)) for t in T.split(chunk)) / T[..., 0].numel() if k else torch.zeros(0, device=dev)
-        phi = lambda t: self.F(torch.cat([t, self.folds(t)[0] - self.h0], 3)).permute(1, 2, 0, 3); Gm = R = E = 0
+    def features(self, t):
+        """one row per place: 1, and t and all folds of the 3 x 3 places around"""
+        a = t if not len(self.c) else torch.cat([t, self.folds(t)[0]], 1); n, q, G, _ = a.shape; a = nn.pad(a, (1, 1, 1, 1)); w = torch.cat([a[:, :, i:i + G, j:j + G] for i in range(3) for j in range(3)], 1).permute(0, 2, 3, 1).reshape(n * G * G, 9 * q)
+        return torch.cat([torch.ones(len(w), 1, device=dev), w], 1)
+
+    def rows(self, x):
+        return x.permute(0, 2, 3, 1).reshape(-1, x.shape[1])
+
+    def fit(self, X, T, ridge=1e-6, chunk=250):
+        """shifts, straight-line part and the directions read, given positions and creases"""
+        M, C, k = self.M, self.C, len(self.c); G = R = A = 0; I = torch.eye(C, device=dev, dtype=f64)
         for x, t in zip(X.split(chunk), T.split(chunk)):
-            f, y = phi(t), self.F(x - self.b).permute(1, 2, 0, 3); Gm, R = Gm + (f.mH @ f).to(z64), R + (f.mH @ y).to(z64)
-        I = torch.eye(M + k, device=dev, dtype=z64); tr = Gm.diagonal(dim1=2, dim2=3).real.mean((2,))[..., None, None]; W = torch.cholesky_solve(R, torch.linalg.cholesky(Gm + ridge * tr * I)); Fl = torch.linalg.solve(Gm[..., :M, :M], torch.cat([Gm[..., :M, M:], R[..., :M, :]], 3)); V = W[..., M:, :]; Wf = W.to(torch.complex64)
-        for x, t in zip(X.split(chunk), T.split(chunk)):
-            e = self.F(x - self.b).permute(1, 2, 0, 3) - phi(t) @ Wf; E = E + (e.mH @ e).to(z64)
-        bend = Gm[..., M:, M:] - Gm[..., M:, :M] @ Fl[..., :k]; S = (V.mH @ bend @ V + E) / len(X); one = torch.eye(self.C, device=dev, dtype=z64); S = S + 1e-5 * S.diagonal(dim1=2, dim2=3).real.mean((0, 1, 2)) * one
-        Q = torch.linalg.qr(torch.linalg.solve(S, Fl[..., k:].mH))[0]; W = W - W @ Q @ Q.mH; W[..., :M, :] += torch.linalg.solve(Gm[..., :M, :M], R[..., :M, :] @ Q) @ Q.mH
-        self.L, self.V, self.read = W[..., :M, :].to(torch.complex64), W[..., M:, :].to(torch.complex64), (Q @ torch.linalg.inv(W[..., :M, :] @ Q)).to(torch.complex64); self.Q = Q.to(torch.complex64)
-        J, H = W[..., :M, :], 0                                                                   # average system: mean slope, and folds going on and off independently at every place
-        if k:
-            d = torch.zeros(M, self.G, self.G, M, device=dev); d[torch.arange(M), 0, 0, torch.arange(M)] = 1.0; K = torch.fft.rfft2(self.window(d) @ self.N.T, dim=(1, 2)).permute(1, 2, 0, 3).to(z64); on = torch.cat([self.folds(t)[1].mean((0, 1, 2))[None] for t in T[:8000].split(chunk)]).mean(0).double()
-            v2 = ((W[..., M:, :].abs() ** 2).sum(3) * self.w[None, :, None]).sum((0, 1)) / self.G ** 2; J = J + (K * on) @ W[..., M:, :]; H = (K * (on * (1 - on) * v2)) @ K.mH
-        A = J @ J.mH + H; self.P = torch.linalg.inv(A + 1e-8 * A.diagonal(dim1=2, dim2=3).real.mean() * torch.eye(M, device=dev, dtype=z64)).to(torch.complex64)
+            Z, y = self.features(t), self.rows(x); G, R = G + (Z.T @ Z).double(), R + (Z.T @ y).double(); a = torch.cat([torch.ones(len(y), 1, device=dev), self.rows(t), y], 1); A = A + (a.T @ a).double()
+        W = torch.cholesky_solve(R, root(G, ridge)); q = M + 1; F = torch.linalg.solve(A[:q, :q], A[:q, q:]); S = A[q:, q:] - A[q:, :q] @ F                                    # each place from its own t along a straight line, and what that leaves
+        Q = torch.linalg.qr(torch.linalg.solve(S + 1e-5 * torch.trace(S) / C * I, F[1:].T))[0]; W = W - W @ Q @ Q.T; own = 1 + 4 * (M + k); W[0] += F[0] @ Q @ Q.T; W[own:own + M] += F[1:] @ Q @ Q.T
+        self.normal, self.b = Q.float(), W[0].float(); w = W[1:].reshape(3, 3, M + k, C).permute(3, 2, 0, 1).float().contiguous(); self.L, self.V = w[:, :M].contiguous(), w[:, M:].contiguous(); self.read = (Q @ torch.linalg.inv(F[1:] @ Q)).float()
+        t = T[:1000]; on = self.folds(t)[1] if k else None; z = torch.randn(t.shape, generator=self.g, device=dev); H = self.rows(z).T.double() @ self.rows(self.back(self.slope(z, on), on)).double() / (len(z) * self.G ** 2); H = (H + H.T) / 2
+        self.P = torch.linalg.inv(H + 1e-6 * torch.trace(H) * torch.eye(M, device=dev, dtype=f64)).float()                                                          # average system of a place, from random probes
 
     def start(self, T, k):
-        """k creases in random directions of the 3 x 3 window, each through the window of a random place"""
-        n = torch.randn(k, 9 * self.M, generator=self.g, device=dev); self.N = n / n.norm(dim=1, keepdim=True); u = self.window(T[torch.randint(len(T), (k,), generator=self.g, device=dev)]); a = torch.randint(self.G, (2, k), generator=self.g, device=dev); self.c = (u[torch.arange(k), a[0], a[1]] * self.N).sum(1)
+        """k creases in random directions of the 3 x 3 kernel, each through the t around a random place"""
+        n = torch.randn(k, self.M, 3, 3, generator=self.g, device=dev); self.N = n / n.flatten(1).norm(dim=1)[:, None, None, None]; t = nn.pad(T[torch.randint(len(T), (k,), generator=self.g, device=dev)], (1, 1, 1, 1)); a = torch.randint(self.G, (2, k), generator=self.g, device=dev)
+        self.c = torch.stack([(t[i, :, u:u + 3, v:v + 3] * self.N[i]).sum() for i, (u, v) in enumerate(a.T.tolist())])
 
-    def turn(self, X, T, images=4000, solves=5):
-        """all creases by one regression, as fold_block.Block.turn; every place of the sampled images counts"""
-        ix = torch.randint(len(X), (images,), generator=self.g, device=dev); t, x = T[ix], X[ix]; k, M = len(self.c), self.M; h, on = self.folds(t); U = torch.cat([self.window(t), -torch.ones_like(t[..., :1])], 3); E = self.F(x - self.decode(t)[0]).permute(1, 2, 0, 3)
-        f = self.F(torch.cat([t, h - self.h0], 3)).permute(1, 2, 0, 3); Gm = (f.mH @ f).to(torch.complex128); I = torch.eye(M + k, device=dev, dtype=torch.complex128); tr = Gm.diagonal(dim1=2, dim2=3).real.mean(2)[..., None, None]; R = torch.linalg.cholesky(Gm + 1e-5 * tr * I); B = f @ torch.linalg.solve_triangular(R, I.expand_as(R), upper=False).mH.to(torch.complex64); del f, h
-        free = lambda e: e - B @ (B.mH @ e); V = self.V; v2 = ((V.abs() ** 2).sum(3) * self.w[None, :, None]).sum((0, 1)) / self.G ** 2; prior = float((self.I(E.permute(2, 0, 1, 3)) ** 2).mean()) * images / len(X); u = U.reshape(-1, 9 * M + 1); o = on.reshape(-1, k)
-        back = lambda e: (self.I((free(e) @ V.mH).permute(2, 0, 1, 3)) * on).reshape(-1, k).T @ u
-        H = sum(a.T @ (b[:, :, None] * b[:, None, :]).reshape(len(b), -1) for a, b in zip(o.split(20000), u.split(20000))).reshape(k, 9 * M + 1, 9 * M + 1) * v2[:, None, None]; low = torch.full((9 * M + 1,), 1e-6 * len(u) * float(v2.mean()) + 1e-20, device=dev); low[-1] = prior + 1e-20
-        Mi = torch.linalg.inv((H + torch.diag_embed(1e-4 * H.diagonal(dim1=1, dim2=2).amax(1, keepdim=True) + low)).double()).float(); pre = lambda r: (Mi @ r[:, :, None])[..., 0]
-        def apply(y): z = back(self.F((U @ y.T) * on).permute(1, 2, 0, 3) @ V); z[:, -1] += prior * y[:, -1]; return z
+    def turn(self, X, T, solves=5, chunk=250):
+        """all creases by one regression, as fold_block.Block.turn"""
+        k, M = len(self.c), self.M; y0, on = self.decode(T); E = X - y0; del y0; G = 0
+        for t in T.split(chunk):
+            Z = self.features(t); G = G + (Z.T @ Z).double()
+        Rt = root(G, 1e-6)
+        def free(e):                                                                                   # what the features cannot explain
+            b = sum(self.features(t).T @ self.rows(a) for t, a in zip(T.split(chunk), e.split(chunk))); w = torch.cholesky_solve(b.double(), Rt).float()[1:].reshape(3, 3, M + k, self.C).permute(3, 2, 0, 1).contiguous(); w0 = torch.cholesky_solve(b.double(), Rt).float()[0]
+            return e - w0[:, None, None] - nn.conv2d(torch.cat([T, self.folds(T)[0]], 1), w, padding=1)
+        u = nn.pad(T, (1, 1, 1, 1)); g = self.G; u = torch.cat([u[:, :, i:i + g, j:j + g] for i in range(3) for j in range(3)] + [-torch.ones_like(T[:, :1])], 1); D = u.shape[1]; v2 = (self.V ** 2).sum((0, 2, 3)); ur, o = self.rows(u), self.rows(on)
+        prior = float((E ** 2).mean()); back = lambda e: (self.rows(nn.conv_transpose2d(free(e), self.V, padding=1)) * o).T @ ur
+        H = sum(a.T @ (b[:, :, None] * b[:, None, :]).reshape(len(b), -1) for a, b in zip(o.split(20000), ur.split(20000))).reshape(k, D, D) * v2[:, None, None]; low = torch.full((D,), 1e-6 * len(ur) * float(v2.mean()) + 1e-20, device=dev); low[-1] = prior + 1e-20
+        Mi = torch.linalg.inv((H + torch.diag_embed(1e-5 * H.diagonal(dim1=1, dim2=2).amax(1, keepdim=True) + low)).double()).float(); pre = lambda r: (Mi @ r[:, :, None])[..., 0]
+        def apply(y):
+            z = back(nn.conv2d(torch.einsum("ndab,kd->nkab", u, y) * on, self.V, padding=1)); z[:, -1] += prior * y[:, -1]; return z
         r = back(E); r[:, -1] -= prior * self.c; y = torch.zeros_like(r); z = pre(r); p, rz = z, (r * z).sum()
         for _ in range(solves):
             q = apply(p); a = (p * q).sum()
             if not a > 0:
                 break
             a = rz / a; y, r = y + a * p, r - a * q; z = pre(r); new = (r * z).sum(); p, rz = z + new / rz * p, new
-        N = self.N + y[:, :-1]; l = N.norm(dim=1).clamp(min=1e-20); self.N, self.c = N / l[:, None], (self.c + y[:, -1]) / l
+        N = self.N + y[:, :-1].reshape(k, 3, 3, M).permute(0, 3, 1, 2); l = N.flatten(1).norm(dim=1).clamp(min=1e-20); self.N, self.c = (N / l[:, None, None, None]).contiguous(), (self.c + y[:, -1]) / l
 
     def whiten(self, T):
-        """the M numbers of a place back to mean 0 and covariance 1, over all places; creases carried along"""
-        m = T.mean((0, 1, 2)); q = (T - m).reshape(-1, self.M).double(); L = torch.linalg.cholesky(q.T @ q / len(q) + 1e-12 * torch.eye(self.M, device=dev, dtype=torch.float64)).float()
+        """the M numbers of a place back to mean 0 and covariance 1, the block carried along"""
+        q = self.rows(T).double(); m = q.mean(0); K = torch.linalg.cholesky(torch.cov(q.T) + 1e-12 * torch.eye(self.M, device=dev, dtype=f64)); T = torch.einsum("nmab,km->nkab", T - m.float()[:, None, None], torch.linalg.inv(K).float()); m, K = m.float(), K.float()
+        if hasattr(self, "L"):
+            self.b = self.b + torch.einsum("cmab,m->c", self.L, m); self.L = torch.einsum("cmab,mk->ckab", self.L, K).contiguous()
         if len(self.c):
-            N = (self.N.reshape(-1, 9, self.M) @ L).reshape(len(self.c), -1); l = N.norm(dim=1); self.c = (self.c - self.N @ m.repeat(9)) / l; self.N = N / l[:, None]
-        return (T - m) @ torch.linalg.inv(L).T
+            N = torch.einsum("jmab,mk->jkab", self.N, K); l = N.flatten(1).norm(dim=1); self.c = (self.c - torch.einsum("jmab,m->j", self.N, m)) / l; self.N = (N / l[:, None, None, None]).contiguous(); self.V = (self.V * l[None, :, None, None]).contiguous()
+        return T
 
 
-def fit_conv_block(X, folds, stride=4, numbers=4, rounds=60, flat=10, seed=0, report=None):
-    """X: images (n, colours x size^2) relative to their mean image. As fold_block.fit_block: a flat sheet settles, then all folds are added."""
-    B = ConvBlock(stride, numbers, seed=seed); X = B.places(X); T = X @ torch.linalg.qr(torch.randn(B.C, numbers, generator=B.g, device=dev))[0]; T = B.whiten(T); B.fit(X, T)
-    for i in range(flat):
-        T = B.whiten(B.encode(X)); B.fit(X, T)
+def fit_conv_block(X, folds, stride=4, numbers=4, size=32, colours=3, rounds=60, flat=10, images=10000, seed=0, report=None):
+    """X: images as rows of pixels, relative to their mean image. A flat sheet settles, then all folds are added. A round: place a new sample of
+    images on the sheet, turn all creases (on a fifth of the sample), regress the sheet on the positions. The last round uses all images."""
+    B = ConvBlock(stride, numbers, size, colours, seed); X = B.places(X); some = lambda: X[torch.randperm(len(X), generator=B.g, device=dev)[:images]]
+    x = some(); R = torch.linalg.qr(torch.randn(B.C, numbers, generator=B.g, device=dev))[0]; T = B.whiten(torch.einsum("ncab,cm->nmab", x, R)); B.fit(x, T)
+    for _ in range(flat):
+        x = some(); T = B.whiten(B.encode(x)); B.fit(x, T)
     if report:
         report(0, B)
     if folds:
-        B.start(T, folds); B.fit(X, T)
+        B.start(T, folds); B.fit(x, T)
         for i in range(1, rounds + 1):
-            T = B.whiten(B.encode(X)); B.fit(X, T); B.turn(X, T); B.fit(X, T)
+            x = some() if i < rounds else X; T = B.whiten(B.encode(x)); B.turn(x[:images // 5], T[:images // 5]); B.fit(x, T)
             if report:
                 report(i, B)
     return B
