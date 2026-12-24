@@ -35,6 +35,7 @@ The standard run builds one strict block of 2,000 folds in pixel space and keeps
 | File | Content |
 |---|---|
 | `fold_block.py` | The method: one strict block of a set number of folds, built forward |
+| `conv_block.py` | The same block at every place of an image, with overlapping windows (first version) |
 | `run_mnist.py` | MNIST in pixel space: block against PCA |
 | `run_controls.py` | Controls with known truth: folded and fold-free data |
 | `sheet_controls.py` | Generator of sheets with known folds; the metric for any sequence of folds |
