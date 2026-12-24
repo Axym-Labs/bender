@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """The same block, dense or convolutional, trained end to end with Adam: the reference for the fit by regressions.
 
-    ./run.sh baselines/gradient.py --data mnist --block dense --numbers 50 --folds 2000 --epochs 360
-    ./run.sh baselines/gradient.py --data cifar100 --block conv --numbers 4 --folds 500 --passes 3 --epochs 90
+    ./run.sh baselines/gradient.py --data mnist --block dense --latent 50 --folds 2000 --epochs 360
+    ./run.sh baselines/gradient.py --data cifar100 --block conv --latent 4 --folds 500 --passes 3 --epochs 90
 
 Sheet as in blocks/block.py, shifts exactly perpendicular to the directions read, folds shared between encoder and decoder. Encoders:
   back    t is read off, then `passes` times what is left goes back through the folds; a pass ends with fitted M x M matrices instead of a solved system
@@ -22,8 +22,8 @@ from blocks import Conv, Dense, dev
 
 
 class Net(torch.nn.Module):
-    def __init__(s, maps, X, numbers, folds, passes, encoder="back"):
-        super().__init__(); s.maps, s.encoder = maps, encoder; par = lambda v: torch.nn.Parameter(v.clone()); mean = X.mean(0); x = maps.rows(maps.split(X[:50000 // maps.places] - mean)).double(); lam, U = torch.linalg.eigh(x.T @ x / len(x)); M, C, w = numbers, maps.channels, maps.window; U, sd = U[:, -M:].float(), lam[-M:].sqrt().float(); s.register_buffer("mean", mean)
+    def __init__(s, maps, X, latent, folds, passes, encoder="back"):
+        super().__init__(); s.maps, s.encoder = maps, encoder; par = lambda v: torch.nn.Parameter(v.clone()); mean = X.mean(0); x = maps.rows(maps.split(X[:50000 // maps.locations] - mean)).double(); lam, U = torch.linalg.eigh(x.T @ x / len(x)); M, C, w = latent, maps.patch_dim, maps.window; U, sd = U[:, -M:].float(), lam[-M:].sqrt().float(); s.register_buffer("mean", mean)
         s.Q, s.A, s.read, s.b = par(U), par(torch.diag(sd)), par(U / sd), par(torch.zeros(C, device=dev)); s.L, s.V = par(torch.zeros(w, M, C, device=dev)), par(torch.zeros(w, folds, C, device=dev)); s.N, s.c = par(torch.randn(w, M, folds, device=dev) / (3 * M * w) ** 0.5), par(torch.randn(folds, device=dev) / 3 ** 0.5)
         many = lambda v: torch.nn.ParameterList([par(v) for _ in range(passes)])
         if encoder == "back":
@@ -53,14 +53,14 @@ class Net(torch.nn.Module):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter); ap.add_argument("--data", choices=data.SETS, default="mnist"); ap.add_argument("--block", choices=["dense", "conv"], default="dense"); ap.add_argument("--encoder", choices=["back", "stack"], default="back")
-    for n, v in (("numbers", 50), ("folds", 2000), ("passes", 3), ("stride", 4), ("kernel", 3), ("epochs", 120), ("batch", 256), ("seed", 0)): ap.add_argument("--" + n, type=int, default=v)
-    ap.add_argument("--lr", type=float, default=1e-3); ap.add_argument("--save"); a = ap.parse_args(); torch.manual_seed(a.seed); (Xf, Xv, Xt), shape = data.load(a.data); maps = Dense(Xf.shape[1]) if a.block == "dense" else Conv(**shape, stride=a.stride, kernel=a.kernel)
-    net = Net(maps, Xf, a.numbers, a.folds, a.passes, a.encoder); opt = torch.optim.Adam(net.parameters(), lr=a.lr); each = len(Xf) // a.batch; sch = torch.optim.lr_scheduler.OneCycleLR(opt, a.lr, total_steps=a.epochs * each, pct_start=0.05); x = maps.split(Xf - net.mean); t0 = time.time()
+    for n, v in (("latent", 50), ("folds", 2000), ("passes", 3), ("patch", 4), ("kernel", 3), ("epochs", 120), ("batch", 256), ("seed", 0)): ap.add_argument("--" + n, type=int, default=v)
+    ap.add_argument("--lr", type=float, default=1e-3); ap.add_argument("--save"); a = ap.parse_args(); torch.manual_seed(a.seed); (Xf, Xv, Xt), shape = data.load(a.data); maps = Dense(Xf.shape[1]) if a.block == "dense" else Conv(**shape, patch=a.patch, kernel=a.kernel)
+    net = Net(maps, Xf, a.latent, a.folds, a.passes, a.encoder); opt = torch.optim.Adam(net.parameters(), lr=a.lr); each = len(Xf) // a.batch; sch = torch.optim.lr_scheduler.OneCycleLR(opt, a.lr, total_steps=a.epochs * each, pct_start=0.05); x = maps.split(Xf - net.mean); t0 = time.time()
     for ep in range(1, a.epochs + 1):
         for ix in torch.randperm(len(x), device=dev)[:each * a.batch].split(a.batch):
             loss = ((x[ix] - net(x[ix])) ** 2).sum() / a.batch; opt.zero_grad(set_to_none=True); loss.backward(); torch.nn.utils.clip_grad_norm_(net.parameters(), 10.0); opt.step(); sch.step()
         if ep % max(1, a.epochs // 3) == 0:
-            print(f"{a.data}, {a.block}, {a.numbers} numbers, {a.folds} folds, {a.passes} passes ({a.encoder}), epoch {ep} of {a.epochs}: fitting {net.error(Xf[:10000]):.4f}, held out {net.error(Xv):.4f}, test {net.error(Xt):.4f} [{time.time() - t0:.0f} s, {torch.cuda.max_memory_allocated() / 2 ** 30:.1f} GB]", flush=True)
+            print(f"{a.data}, {a.block}, {a.latent} latent, {a.folds} folds, {a.passes} passes ({a.encoder}), epoch {ep} of {a.epochs}: fitting {net.error(Xf[:10000]):.4f}, held out {net.error(Xv):.4f}, test {net.error(Xt):.4f} [{time.time() - t0:.0f} s, {torch.cuda.max_memory_allocated() / 2 ** 30:.1f} GB]", flush=True)
     if a.save:
         torch.save(net.state_dict(), a.save)
 

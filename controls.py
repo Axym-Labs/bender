@@ -24,8 +24,8 @@ FOLDED = [("uniform", 50, 10, {}), ("clusters", 50, 10, {}), ("sparse", 50, 10, 
           ("uniform", 50, 10, dict(off_share=0.3)), ("uniform", 50, 10, dict(off_share=0.6)), ("clusters", 50, 10, dict(off_share=0.6)), ("sparse", 50, 10, dict(off_share=0.6))]
 
 
-def fit(X, numbers, folds, a):
-    return blocks.fit_block(X, numbers=numbers, folds=folds, seed=a.seed, **(blocks.dense(X.shape[1]) | dict(rounds=a.rounds)))
+def fit(X, latent, folds, a):
+    return blocks.fit_block(X, blocks.Dense(X.shape[1]), latent, folds, rounds=a.rounds, seed=a.seed)
 
 
 def folded(i, a):
