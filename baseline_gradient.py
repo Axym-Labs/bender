@@ -1,7 +1,7 @@
 """Gradient-trained counterpart: the same strict block and the same encoder (t = x A, then P passes there and back with fixed matrices, folds shared
-between all passes and the rebuilding), everything trained end to end with Adam. Usage: baseline_gradient.py P EPOCHS [LR] [stack]
+between all passes and the decoding), everything trained end to end with Adam. Usage: baseline_gradient.py P EPOCHS [LR] [stack]
 stack: control without the way back. The encoder is the block itself, stacked P times: z <- z + relu(z A_i N' - c) V G, the same folds in every layer
-(and in the rebuilding), a linear reading A_i (D x d) per layer; the position is a last linear reading of z. One plain pass per layer, so P = 8 costs as
+(and in the decoding), a linear reading A_i (D x d) per layer; the position is a last linear reading of z. One plain pass per layer, so P = 8 costs as
 much as 4 passes there and back. P = 0: linear reading only."""
 import sys
 import time

@@ -7,7 +7,7 @@ Data: pixels / 255, centred, rotated into the principal directions of the fittin
 training images fit the block, the other 10,000 are held out (reported only), the 10,000 test images are
 only used for the numbers printed here.
 
-Error: encode every image as its nearest position on the folded sheet, rebuild it, compare. Share of the test pixel
+Error: encode every image as its nearest position on the folded sheet, decode it, compare. Share of the test pixel
 variance that is lost. Compared with PCA with d components.
 """
 import argparse

@@ -3,7 +3,7 @@
 Networks constructed forward to unfold data. The assumption is that data comes from a low-dimensional
 latent space with a simple density, carried into the ambient space by a series of invertible folds
 `x + relu(n·x - c) v` and added noise coordinates. A block is a folded sheet, found from the data by
-regressions. A point is encoded as the nearest position on the sheet and rebuilt from it; without folds this
+regressions. A point is encoded as the nearest position on the sheet and decoded from it; without folds this
 is PCA. Nothing is trained by gradients.
 
 Requirements, progress and the handoff notes are in `../foldnet-internal/01_exploration/`; earlier code
