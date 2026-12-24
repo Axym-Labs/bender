@@ -6,7 +6,8 @@ The straight-line part inside the normal subspace depends on t alone, and every 
 perpendicular to that subspace, so the folds are parallel: they commute, and undoing them is subtracting them
 (Block.fold, Block.unfold).
 
-A point is encoded as the nearest position on the sheet (Block.encode) and decoded with g. What is dropped is what
+A point is encoded as the nearest position on the sheet (Block.encode) and decoded with g. Noisy or incomplete points are
+encoded the same way, given the noise level and what is known; decoding them denoises them or fills them in. What is dropped is what
 is perpendicular to the sheet; without folds this is PCA. All parameters are the block's; the encoder has none.
 
 Fitting (fit_block) alternates between placing the points on the sheet and regressing the block on their positions:
@@ -71,23 +72,31 @@ class Block:
         """the position whose point has the same normal coordinates as x: what the block's exact inverse reads"""
         A = self.L.double() @ self.normal.double(); return torch.linalg.solve(A.T, ((X - self.b) @ self.normal).double().T).T.float()
 
-    def encode(self, X, outer=1, inner=2):
+    def encode(self, X, noise=0.0, known=None, outer=1, inner=2):
         """The nearest position on the sheet, for points relative to mu. Starts at the normal coordinates, the linear reading that
-        folds and noise disturb least. `outer` times, what is
-        left of the point goes back through the folds, and the d x d system of the piece the position is on is solved by `inner`
-        conjugate-gradient steps, each one pass there and one back, preconditioned with the average system of the block.
-        Costs outer (2 + 2 inner) passes through the block."""
-        out = []
-        for x in X.split(25000):
-            t = self.coordinates(x)
+        folds and noise disturb least. `outer` times, what is left of the point goes back through the folds, and the d x d
+        system of the piece the position is on is solved by `inner` conjugate-gradient steps, each one pass there and one back,
+        preconditioned with the average system of the block. Costs outer (2 + 2 inner) passes through the block.
+        For points with noise of this variance in every coordinate, or of which only some coordinates are known (known: 1 or 0, same
+        shape as X): the likeliest position, given that positions have spread 1. Only what is known goes back, and
+        the start is the best linear reading from it."""
+        out, plain = [], noise == 0 and known is None; s2 = 0.0 if plain else self.left + noise; P = self.P if plain else torch.linalg.inv(self.H * (1.0 if known is None else float(known.float().mean())) + s2 * eye(self.d)).float()
+        for i in range(0, len(X), 5000):
+            x, m = X[i:i + 5000], 1.0 if known is None else known[i:i + 5000].float(); t = self.coordinates(x) if plain else self.reading(x, m, noise)
             for _ in range(outer):
-                y, on = self.decode(t); r = self.back(x - y, on); dt = torch.zeros_like(t); z = r @ self.P; p, rz = z, (r * z).sum(1, keepdim=True)
+                y, on = self.decode(t); r = self.back((x - y) * m, on) - s2 * t; dt = torch.zeros_like(t); z = r @ P; p, rz = z, (r * z).sum(1, keepdim=True)
                 for _ in range(inner):
-                    q = self.back(p @ self.L + ((p @ self.N.T) * on) @ self.V, on); a = rz / (p * q).sum(1, keepdim=True).clamp(min=1e-20)
-                    dt, r = dt + a * p, r - a * q; z = r @ self.P; new = (r * z).sum(1, keepdim=True); p, rz = z + new / rz.clamp(min=1e-20) * p, new
+                    q = self.back((p @ self.L + ((p @ self.N.T) * on) @ self.V) * m, on) + s2 * p; a = rz / (p * q).sum(1, keepdim=True).clamp(min=1e-20)
+                    dt, r = dt + a * p, r - a * q; z = r @ P; new = (r * z).sum(1, keepdim=True); p, rz = z + new / rz.clamp(min=1e-20) * p, new
                 t = t + dt
             out.append(t)
         return torch.cat(out)
+
+    def reading(self, x, m, noise):
+        """the best linear reading of positions with spread 1 from the known coordinates: the sheet taken as flat, bends and noise as
+        independent errors of the coordinates; one d x d system per point if points differ in what is known"""
+        w = m / (self.rest + self.rest.mean() + noise); F = self.slope; x = (x - self.middle) * w @ F.T; one = torch.eye(self.d, device=dev)
+        return torch.linalg.solve((w * F) @ F.T + one, x.T).T if w.dim() == 1 else torch.cat([torch.linalg.solve((v[:, None, :] * F) @ F.T + one, a[:, :, None])[..., 0] for v, a in zip(w.split(500), x.split(500))])
 
     def error(self, X, **k):
         """share of the variance of the points X that is lost by encoding and decoding them"""
@@ -120,8 +129,9 @@ class Block:
         W = torch.cholesky_solve(R, root(G, ridge)); F = torch.linalg.solve(G[:e, :e], torch.cat([G[:e, e:], R[:e]], 1)); k = G.shape[1] - e; bend = G[e:, e:] - G[e:, :e] @ F[:, :k]; V = W[e:]
         left = sum(gram(x - z, x - z) for x, z in ((X[i:i + chunk], self.features(T[i:i + chunk]) @ W.float()) for i in range(0, len(X), chunk)))
         S = (V.T @ bend @ V + left) / len(X); Q = torch.linalg.qr(torch.linalg.solve(S + 1e-5 * torch.trace(S) / len(S) * eye(len(S)), F[1:, k:].T))[0]
+        self.middle, self.slope, self.rest, self.left = F[0, k:].float(), F[1:, k:].float(), S.diagonal().float(), float(torch.trace(left)) / len(X) / len(left)
         W = W - W @ Q @ Q.T; W[:e] += torch.linalg.solve(G[:e, :e], R[:e] @ Q) @ Q.T; self.normal, W = Q.float(), W.float(); self.b, self.L, self.V = W[0], W[1:e], W[e:]
-        on = (T[:25000] @ self.N.T > self.c).float(); H = self.average_system(on).double(); self.P = torch.linalg.inv(H + 1e-9 * torch.trace(H) * eye(d)).float()
+        on = (T[:25000] @ self.N.T > self.c).float(); self.H = self.average_system(on).double(); self.P = torch.linalg.inv(self.H + 1e-9 * torch.trace(self.H) * eye(d)).float()
 
     def start(self, T, k):
         """k creases in random directions, each through the position of a random point"""

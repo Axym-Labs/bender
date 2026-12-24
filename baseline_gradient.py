@@ -9,7 +9,7 @@ import time
 import torch
 
 import run_mnist, fold_block as FB
-dev, d, k = FB.dev, 50, 2000; P, epochs, lr = int(sys.argv[1]), int(sys.argv[2]), float((sys.argv + ["1e-3"])[3]); stack = sys.argv[-1] == "stack"; Xf, Xv, Xt, _, _ = run_mnist.load(); X, mu, C = FB.centred(FB.f64(Xf)); Xt = (FB.f64(Xt) - mu).float(); Xv = (FB.f64(Xv) - mu).float(); torch.manual_seed(0); D = X.shape[1]
+dev, d, k = FB.dev, 50, 2000; P, epochs, lr = int(sys.argv[1]), int(sys.argv[2]), float((sys.argv + ["1e-3"])[3]); stack = sys.argv[-1] == "stack"; Xf, Xv, Xt = run_mnist.load(); X, mu, C = FB.centred(FB.f64(Xf)); Xt = (FB.f64(Xt) - mu).float(); Xv = (FB.f64(Xv) - mu).float(); torch.manual_seed(0); D = X.shape[1]
 lam, U = torch.linalg.eigh(C); U, sd = U[:, -d:].float(), lam[-d:].sqrt().float(); par = lambda v: torch.nn.Parameter(v.clone())
 A, N, c, V, L, b, B = par(U / sd), par(torch.randn(k, d, device=dev) / 150 ** .5), par(torch.randn(k, device=dev) / 150 ** .5), par(torch.zeros(k, D, device=dev)), par((U * sd).T), par(torch.zeros(D, device=dev)), par(U)
 K, M, a = [par(torch.diag(0.5 / sd ** 2)) for _ in range(P)], [par(torch.zeros(d, d, device=dev)) for _ in range(P)], [par(torch.zeros(d, device=dev)) for _ in range(P)]
