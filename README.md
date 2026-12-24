@@ -21,7 +21,7 @@ Data is read from `~/main/data` (MNIST, CIFAR-100).
 
 ```
 ./run.sh run.py                                                # MNIST, dense block, about 40 s
-./run.sh run.py --data cifar100 --block conv                   # CIFAR-100, convolutional block, about 1 min
+./run.sh run.py --data cifar100 --block conv --density autoregressive   # CIFAR-100, convolutional block, about 1 min
 ./run.sh run.py --gaussian                                     # the same on Gaussian points: no gain expected
 ./run.sh controls.py folded                                    # sheets with known folds; --cases runs some of them
 ./run.sh controls.py foldfree                                  # data without folds
@@ -37,7 +37,7 @@ Run the controls after every change to the method.
 | `foldnet.py` | The network: a block and a density of its codes, all hyperparameters (`Config`), modes of operation (encode, decode, generate, denoise, fill in, cluster, anomalies) |
 | `blocks/block.py` | The method, once for both kinds of block: sheet, encoder, regressions, fit |
 | `blocks/maps.py` | How weights act on images: `Dense` (one location) and `Conv` (patches, weights shared over locations) |
-| `densities/` | Densities of the codes, each with sampling and, if it can guide the encoder, its score: standard normal, mixture of Gaussians, autoregressive mixture for feature maps |
+| `densities/` | Densities of the codes, each with sampling and, if it can guide the encoder, its score: mixture of Gaussians, autoregressive mixture for feature maps |
 | `baselines/gradient.py` | The same block, dense or convolutional, trained by gradients; also stacked blocks as encoder |
 | `baselines/autoencoder.py` | An ordinary convolutional autoencoder with a code of the same size |
 | `baselines/pca.py` | PCA |

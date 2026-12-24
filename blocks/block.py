@@ -43,7 +43,7 @@ def descend(apply, r, pre, dot, steps):
 class Block:
     def __init__(self, maps, latent, seed=0, passes=6, cg_steps=2):
         """maps: Dense or Conv from maps.py; latent: M, channels of the code per location; passes, cg_steps: of the encoder"""
-        self.passes, self.cg_steps = passes, cg_steps; self.maps, self.M, self.g = maps, latent, torch.Generator(device=dev).manual_seed(seed); self.mean = torch.zeros(maps.pixels, device=dev)
+        self.passes, self.cg_steps = passes, cg_steps; self.maps, self.M, self.g = maps, latent, torch.Generator(device=dev).manual_seed(seed)
         self.N, self.c, self.V = torch.zeros(maps.window, latent, 0, device=dev), torch.zeros(0, device=dev), torch.zeros(maps.window, 0, maps.patch_dim, device=dev)
 
     @property
@@ -52,11 +52,11 @@ class Block:
 
     # ---------------------------------------------------------------- images in and out
     def split(self, X):
-        """images, rows of pixels -> maps relative to the mean image"""
-        return self.maps.split(torch.as_tensor(X, device=dev, dtype=torch.float32) - self.mean)
+        """images, rows of pixels -> maps"""
+        return self.maps.split(torch.as_tensor(X, device=dev, dtype=torch.float32))
 
     def join(self, x):
-        return self.maps.join(x) + self.mean
+        return self.maps.join(x)
 
     # ---------------------------------------------------------------- the sheet
     def activations(self, t):
@@ -86,31 +86,27 @@ class Block:
         return x + self.maps.apply(self.activations(self.coordinates(x))[0], self.V)
 
     # ---------------------------------------------------------------- the encoder
-    def encode(self, X, noise=0.0, known=None, prior=None, passes=None, cg_steps=None):
+    def encode(self, X, noise=0.0, known=None, density=None, passes=None, cg_steps=None):
         """The nearest position on the sheet, for maps X. Starts at t as read from the image. Then what is left goes back through the folds, and the system of the piece t
-        is on is solved by `cg_steps` conjugate-gradient steps, each one pass there and one back, preconditioned with the average system of a location. This costs
+        is on is solved by `cg_steps` conjugate-gradient steps, each one pass there and one back; in the units of the code its average is the identity. This costs
         2 + 2 cg_steps passes and is repeated until `passes` are used up. With noise of this variance in every pixel, or with only some pixels known (known: 1 or 0, a map): the
-        likeliest code under the density `prior`, whose score joins what comes back; only what is known goes back, and the start is the best linear reading from it."""
+        likeliest code under `density`, whose score joins what comes back; only what is known goes back, and the start is the best linear reading from it."""
         passes, cg = passes or self.passes, cg_steps or self.cg_steps; assert passes % (2 + 2 * cg) == 0, f"passes must be a multiple of {2 + 2 * cg}"
-        plain = noise == 0 and known is None; share = 1.0 if known is None else float(known.float().mean()); H = share * self.H + 1e-9 * torch.trace(self.H) * eye(self.M); out = []
-        if plain:
-            P = torch.linalg.inv(H).float(); pre = lambda r: self.maps.mix(r, P)
-        else:
-            s2 = self.left + noise; pre = prior.preconditioner(H, s2)
+        plain = noise == 0 and known is None; s2 = self.left + noise; out = []; pre = (lambda r: r) if plain else density.preconditioner(1.0 if known is None else float(known.float().mean()), s2)
         dot = lambda a, b: (a * b).flatten(1).sum(1).reshape(-1, *[1] * (a.dim() - 1)); chunk = max(1, 64000 // self.maps.locations)
         for i in range(0, len(X), chunk):
             x, m = X[i:i + chunk], 1.0 if known is None else known[i:i + chunk].float(); t = self.coordinates(x) if plain else self.reading(x, m, noise)
             for _ in range(passes // (2 + 2 * cg)):
                 y, on = self.decode(t); r = self.back((x - y) * m, on); system = lambda p: self.back(self.slope(p, on) * m, on)
                 if not plain:
-                    r, bend, gram_ = r + s2 * prior.score(t), prior.curvature(t), system; system = lambda p: gram_(p) + s2 * bend(p)
+                    r, bend, gram_ = r + s2 * density.score(t), density.curvature(t), system; system = lambda p: gram_(p) + s2 * bend(p)
                 t = t + descend(system, r, pre, dot, cg)
             out.append(t)
         return torch.cat(out)
 
     def reading(self, x, m, noise):
-        """the best linear reading of codes with spread 1 from the known pixels of each patch: the sheet taken as flat, bends and noise as independent errors"""
-        x = self.maps.rows(x) - self.middle; w = 1 / (self.rest + self.rest.mean() + noise); F, one = self.line, torch.eye(self.M, device=dev)
+        """the best linear reading of the code from the known pixels of each patch: the sheet taken as flat, bends and noise as independent errors, codes with the covariance they have at a location"""
+        x = self.maps.rows(x) - self.middle; w = 1 / (self.rest + self.rest.mean() + noise); F, one = self.line, torch.linalg.inv(self.spread).float()
         if isinstance(m, float):
             return self.maps.unrows(torch.linalg.solve((w * F) @ F.T + one, (x * w @ F.T).T).T)
         w = w * self.maps.rows(m); return self.maps.unrows(torch.cat([torch.linalg.solve((v[:, None, :] * F) @ F.T + one, ((a * v) @ F.T)[:, :, None])[..., 0] for v, a in zip(w.split(500), x.split(500))]))
@@ -137,8 +133,7 @@ class Block:
         Q = torch.linalg.qr(torch.linalg.solve(S + 1e-5 * torch.trace(S) / C * eye(C), F[1:].T))[0]; W = W - W @ Q @ Q.T; own = 1 + self.maps.window // 2 * (M + self.folds); W[0] += F[0] @ Q @ Q.T; W[own:own + M] += F[1:] @ Q @ Q.T
         w = W[1:].reshape(self.maps.window, M + self.folds, C).float(); self.b, self.L, self.V = W[0].float(), w[:, :M], w[:, M:]
         self.normal, self.read, self.middle, self.line, self.rest = Q.float(), (Q @ torch.linalg.inv(F[1:] @ Q)).float(), F[0].float(), F[1:].float(), S.diagonal().float()
-        t = T[:max(1000, 25000 // self.maps.locations)]; y, on = self.decode(t); self.left = float(((X[:len(t)] - y) ** 2).mean()); z = torch.randn(t.shape, generator=self.g, device=dev); z = z if self.maps.locations > 1 else torch.linalg.qr(z)[0] * len(z) ** 0.5
-        H = gram(self.maps.rows(z), self.maps.rows(self.back(self.slope(z, on), on))) / (len(z) * self.maps.locations); self.H = (H + H.T) / 2                    # the average system of a location, from random probes
+        t = T[:max(1000, 25000 // self.maps.locations)]; y, on = self.decode(t); self.left = float(((X[:len(t)] - y) ** 2).mean()); self.measure(T)
 
     def add_folds(self, T, k):
         """k folds with creases in random directions, each through the t around a random location"""
@@ -166,18 +161,18 @@ class Block:
     def set_creases(self, a):
         l = a[:, :-1].norm(dim=1).clamp(min=1e-20); self.c = a[:, -1] / l; self.N = (a[:, :-1] / l[:, None]).T.reshape(self.maps.window, self.M, -1); return l
 
-    def whiten(self, T):
-        """the M channels of a location back to mean 0 and covariance 1, the block carried along"""
-        q = self.maps.rows(T).double(); m = q.mean(0); K = torch.linalg.cholesky(torch.cov(q.T) + 1e-12 * eye(self.M)); T = self.maps.mix(T - self.maps.shape(m.float()), torch.linalg.inv(K).T.float()); m, K = m.float(), K.float()
-        if hasattr(self, "L"):
-            self.b, self.L = self.b + (m @ self.L).sum(0), K.T @ self.L
+    def measure(self, T):
+        """Origin and units of the code, the sheet carried along: 0 is the mean of the codes T, and a step of length 1 moves the image by 1, on average over images and
+        directions. The average of J J' (J: slope of the sheet) is then the identity, estimated from random probes."""
+        q = self.maps.rows(T).double(); m, C = q.mean(0), torch.cov(q.T); t = T[:max(1000, 25000 // self.maps.locations)]; on = self.activations(t)[1]; z = torch.randn(t.shape, generator=self.g, device=dev); z = z if self.maps.locations > 1 else torch.linalg.qr(z)[0] * len(z) ** 0.5
+        H = gram(self.maps.rows(z), self.maps.rows(self.back(self.slope(z, on), on))) / (len(z) * self.maps.locations); A = torch.linalg.cholesky((H + H.T) / 2); self.spread = A.T @ C @ A; Ai, A, m = torch.linalg.inv(A).float(), A.float(), m.float()          # new code: (t - m) A
+        self.b, self.L = self.b + (m @ self.L).sum(0), Ai @ self.L; self.middle, self.line = self.middle + m @ self.line, Ai @ self.line; self.read = self.read @ A
         if self.folds:
-            a = torch.cat([(K.T @ self.N).reshape(-1, self.folds).T, (self.c - (m @ self.N).sum(0))[:, None]], 1); self.V = self.V * self.set_creases(a)[None, :, None]
-        return T
+            a = torch.cat([(Ai @ self.N).reshape(-1, self.folds).T, (self.c - (m @ self.N).sum(0))[:, None]], 1); self.V = self.V * self.set_creases(a)[None, :, None]
 
     # ---------------------------------------------------------------- saving
     def state(self):
-        return {n: getattr(self, n) for n in ("N", "c", "b", "L", "V", "normal", "read", "middle", "line", "rest", "left", "H", "mean")}
+        return {n: getattr(self, n) for n in ("N", "c", "b", "L", "V", "normal", "read", "middle", "line", "rest", "left", "spread")}
 
     def load(self, state):
         for n, v in state.items():
@@ -185,20 +180,17 @@ class Block:
         return self
 
 
-def fit_block(X, maps, latent, folds, rounds=160, sample=None, turned=0.5, flat=3, seed=0, passes=6, cg_steps=2, report=None):
-    """A block fitted to the images X (rows of pixels). The sheet starts flat, along random directions, and settles for `flat` rounds without folds; then all folds are
-    added. rounds: the search budget. sample: images per round (default all); the last round uses all. turned: the share of them on which the creases are turned.
+def fit_block(X, maps, latent, folds, rounds=160, sample=None, turned=0.5, seed=0, passes=6, cg_steps=2, report=None):
+    """A block fitted to the images X (rows of pixels). The sheet starts flat, along random directions, and settles for a round; then all folds are added. rounds: the search budget. sample: images per round (default all); the last round uses all. turned: the share of them on which the creases are turned.
     report(round, block) is called after every round, and once before the folds are added (round 0)."""
-    B = Block(maps, latent, seed, passes, cg_steps); X = torch.as_tensor(X, device=dev, dtype=torch.float32); B.mean = X.mean(0); X = B.split(X); n = B.total = len(X); sample = min(sample or n, n)
+    B = Block(maps, latent, seed, passes, cg_steps); X = torch.as_tensor(X, device=dev, dtype=torch.float32); X = B.split(X); n = B.total = len(X); sample = min(sample or n, n)
     some = lambda: X if sample == n else X[torch.randperm(n, generator=B.g, device=dev)[:sample]]; pick = lambda x, T: (lambda i: (x[i], T[i]))(torch.randint(len(x), (int(turned * sample),), generator=B.g, device=dev))
-    x = some(); T = B.whiten(maps.mix(x, torch.linalg.qr(torch.randn(maps.patch_dim, latent, generator=B.g, device=dev))[0])); B.fit(x, T)
-    for _ in range(flat):
-        x = some(); T = B.whiten(B.encode(x)); B.fit(x, T)
+    x = some(); B.fit(x, maps.mix(x, torch.linalg.qr(torch.randn(maps.patch_dim, latent, generator=B.g, device=dev))[0])); B.fit(x, B.encode(x))
     if report:
         report(0, B)
-    B.add_folds(T, folds); B.fit(x, T)
+    T = B.encode(x); B.add_folds(T, folds); B.fit(x, T)
     for i in range(1, rounds + 1):
-        x = some() if i < rounds else X; T = B.whiten(B.encode(x)); B.turn(*pick(x, T)); B.fit(x, T)
+        x = some() if i < rounds else X; T = B.encode(x); B.turn(*pick(x, T)); B.fit(x, T)
         if report:
             report(i, B)
     return B

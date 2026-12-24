@@ -11,7 +11,7 @@ from dataclasses import asdict, dataclass
 import torch
 
 from blocks import Block, Conv, Dense, dev, fit_block
-from densities import AutoregressiveMixture, Mixture, StandardNormal
+from densities import AutoregressiveMixture, Mixture
 
 
 @dataclass
@@ -26,24 +26,22 @@ class Config:
     passes: int = 6                     # through the block, in the encoder; a multiple of 2 + 2 cg_steps
     cg_steps: int = 2
     rounds: int = 160                   # of the fit: the search budget
-    flat: int = 3                       # rounds before the folds are added
     sample: int | None = None           # images per round; None: all
     turned: float = 0.5                 # share of them used to turn the creases
-    density: str = "mixture"            # mixture (over the whole code) or autoregressive (over a feature map, location by location)
+    density: str = "mixture"            # of the codes, whichever block made them: mixture (over the whole code) or autoregressive (location by location, for codes with locations)
     components: int = 100
-    prior: str = "standard"             # what the encoder assumes of the codes of noisy or incomplete images: standard (independent), gaussian (the density with one Gaussian), density
     seed: int = 0
 
     @classmethod
     def preset(cls, block, **change):
-        """the standard setup of a dense or convolutional block"""
-        conv = dict(latent=4, folds=500, rounds=60, flat=10, sample=10000, turned=0.2, density="autoregressive", prior="density"); return cls(**(dict(block=block) | (conv if block == "conv" else {}) | change))
+        """the standard setup of a dense or convolutional block; the density is chosen separately"""
+        conv = dict(latent=4, folds=500, rounds=60, sample=10000, turned=0.2); return cls(**(dict(block=block) | (conv if block == "conv" else {}) | change))
 
 
 class FoldNet:
     def __init__(self, config):
-        c = self.config = config; self.maps = Dense(c.colours * c.size ** 2) if c.block == "dense" else Conv(c.size, c.colours, c.patch, c.kernel); self.block = self.density = self.prior = None
-        assert c.latent < self.maps.patch_dim, "the code must be smaller than a patch: something has to be left for the shifts"
+        c = self.config = config; self.maps = Dense(c.colours * c.size ** 2) if c.block == "dense" else Conv(c.size, c.colours, c.patch, c.kernel); self.block = self.density = None
+        assert c.latent < self.maps.patch_dim, "the code must be smaller than a patch: something has to be left for the shifts"; assert c.density == "mixture" or self.maps.locations > 1, "an autoregressive density needs a code with locations"
 
     @property
     def code_size(self):
@@ -59,11 +57,10 @@ class FoldNet:
         c = self.config
         def tell(r, B):
             self.block = B; report(r, self)
-        self.block = fit_block(X, self.maps, c.latent, c.folds, c.rounds, c.sample, c.turned, c.flat, c.seed, c.passes, c.cg_steps, report and tell); return self
+        self.block = fit_block(X, self.maps, c.latent, c.folds, c.rounds, c.sample, c.turned, c.seed, c.passes, c.cg_steps, report and tell); return self
 
     def fit_density(self, X):
-        c, T = self.config, self.encode(X); kind = AutoregressiveMixture if c.density == "autoregressive" else Mixture; self.density = kind(T, c.components, seed=c.seed)
-        self.prior = dict(standard=lambda: StandardNormal(T), gaussian=lambda: kind(T, 1), density=lambda: self.density)[c.prior](); return self
+        c = self.config; self.density = (AutoregressiveMixture if c.density == "autoregressive" else Mixture)(self.encode(X), c.components, seed=c.seed); return self
 
     # ---------------------------------------------------------------- modes of operation
     def encode(self, X, **how):
@@ -78,11 +75,11 @@ class FoldNet:
 
     def denoise(self, X, noise, **how):
         """noise: its variance per pixel"""
-        return self.decode(self.block.encode(self.block.split(X), noise=noise, prior=self.prior, **how))
+        return self.decode(self.block.encode(self.block.split(X), noise=noise, density=self.density, **how))
 
     def fill_in(self, X, known, **how):
         """known: true for the pixels to go by, for every image; the others are replaced"""
-        k = self.maps.split(known.float()); return torch.where(known, X, self.decode(self.block.encode(self.block.split(X) * k, known=k, prior=self.prior, **how)))
+        k = self.maps.split(known.float()); return torch.where(known, X, self.decode(self.block.encode(self.block.split(X) * k, known=k, density=self.density, **how)))
 
     def log_density(self, X):
         """of the codes; low for anomalies"""

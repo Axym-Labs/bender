@@ -7,10 +7,11 @@ and, if it can guide the encoder on noisy or incomplete images (blocks/block.py,
 
     score(T)              the gradient of the log-density
     curvature(T)          a positive approximation of minus its second derivative, as a function that applies it
-    preconditioner(H, s2) for the system the encoder solves
+    preconditioner(share, s2)  approximate inverse of share + s2 x curvature: the system the encoder solves, on average over images
 
 The step of the encoder is the same for every density; only these three depend on it.
+
+Mixture takes any code, a feature map as one vector; with one Gaussian it is a Gaussian with full covariance. AutoregressiveMixture needs a code with locations.
 """
 from .autoregressive import AutoregressiveMixture
-from .gaussian import StandardNormal
 from .mixture import Mixture

@@ -53,9 +53,9 @@ class AutoregressiveMixture:
             return out.reshape(p.shape)
         return apply
 
-    def preconditioner(self, H, s2):
-        """approximate inverse of H + s2 x curvature, H being the average system of one location; with one Gaussian of the same covariance as the mixture"""
-        A = torch.kron(H, torch.eye(self.G ** 2, dtype=f64, device=H.device))
+    def preconditioner(self, share, s2):
+        """with one Gaussian of the same covariance as the mixture"""
+        A = share * torch.eye(self.M * self.G ** 2, dtype=f64, device=self.groups[0][1].device)
         for f, at in self.groups:
             K = f.overall().curved(None, self.M).to(f64)
             for i in at:

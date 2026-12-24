@@ -55,6 +55,6 @@ class Mixture:
         """one Gaussian with the mean and covariance of the mixture"""
         m = self.w @ self.m; S = torch.einsum("k,kab->ab", self.w, self.S) + (self.w[:, None] * self.m).T @ self.m - m[:, None] * m; return Mixture.__new__(Mixture).set(self.w.new_ones(1), m[None], S[None])
 
-    def preconditioner(self, H, s2):
-        """approximate inverse of H + s2 x curvature, H being the average system of one location; with the overall covariance"""
-        K = self.overall().curved(None).to(f64); P = torch.linalg.inv(torch.kron(H, torch.eye(len(K) // len(H), dtype=f64, device=H.device)) + s2 * K).float(); return lambda r: (r.flatten(1) @ P).reshape(r.shape)
+    def preconditioner(self, share, s2):
+        """with the overall covariance"""
+        K = self.overall().curved(None).to(f64); P = torch.linalg.inv(share * torch.eye(len(K), dtype=f64, device=K.device) + s2 * K).float(); return lambda r: (r.flatten(1) @ P).reshape(r.shape)

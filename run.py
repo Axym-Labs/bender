@@ -2,7 +2,7 @@
 """Fit a network with one block to images and compare it with PCA.
 
     ./run.sh run.py                                  # MNIST, dense block, code of 50, 2,000 folds
-    ./run.sh run.py --data cifar100 --block conv     # CIFAR-100, convolutional block, 4 latent channels at 8 x 8 locations, 500 folds
+    ./run.sh run.py --data cifar100 --block conv --density autoregressive     # CIFAR-100, convolutional block, 4 latent channels at 8 x 8 locations, 500 folds
     --gaussian                                       # control: Gaussian points with the covariance of the images; no folds to find
     --folds 1000 --passes 12 ...                     # any hyperparameter of Config in foldnet.py
 
@@ -39,8 +39,8 @@ def main():
     torch.cuda.reset_peak_memory_stats(); last = time.time(); net.fit_block(Xf, report); memory = torch.cuda.max_memory_allocated() / 2 ** 30; t0 = time.time(); net.fit_density(Xf); torch.cuda.synchronize(); t0 = time.time() - t0
     if a.save:
         net.save(a.save)
-    X, B = Xt[:5000], net.block; g = torch.Generator(device=dev).manual_seed(0); noisy = X + 0.2 * torch.randn(X.shape, generator=g, device=dev); known = torch.rand(X.shape, generator=g, device=dev) < 0.5; lost = lambda y, w=1.0: float(((y - X) * w).square().sum() / ((X - B.mean) * w).square().sum())
-    print(f"many more passes in the encoder (180, 8 at a time): test {net.error(Xt, passes=180, cg_steps=8):.4f}; unfolded and folded again: largest pixel error {max(float((B.fold(B.unfold(q)) - q).abs().max()) for q in B.split(X).split(1000)):.1e}; peak GPU memory {memory:.2f} GB\n"
+    X, B = Xt[:5000], net.block; g = torch.Generator(device=dev).manual_seed(0); noisy = X + 0.2 * torch.randn(X.shape, generator=g, device=dev); known = torch.rand(X.shape, generator=g, device=dev) < 0.5; lost = lambda y, w=1.0: float(((y - X) * w).square().sum() / ((X - X.mean(0)) * w).square().sum())
+    print(f"unfolded and folded again: largest pixel error {max(float((B.fold(B.unfold(q)) - q).abs().max()) for q in B.split(X).split(1000)):.1e}; peak GPU memory {memory:.2f} GB\n"
           f"noise 0.2 added: {lost(noisy):.4f} lost, denoised {lost(net.denoise(noisy, 0.04)):.4f}; half of the pixels missing: {lost(net.fill_in(X * known, known), ~known):.4f} of theirs lost\n"
           f"{c.density} density with {c.components} Gaussians, fitted in {t0:.0f} s: log-density per number, held out {float(net.log_density(Xv).mean()) / net.code_size:.3f}, fitting {float(net.log_density(Xf[:10000]).mean()) / net.code_size:.3f}")
 
