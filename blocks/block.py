@@ -1,13 +1,13 @@
 """One strict block of parallel folds, dense or convolutional, built forward by regressions, on the GPU.
 
-The block is a folded sheet. A latent code t, M channels at every spatial location, is the image
+The block is a folded sheet. The sheet coordinates t, M channels at every spatial location, give the image
     g(t) = b + t L + relu(t N - c) V.
-Every matrix acts as given in maps.py: as a matrix (dense), or as a convolution over locations. t L carries the code into the image (the skip path), the folds are
+Every matrix acts as given in maps.py: as a matrix (dense), or as a convolution over locations. t L carries the sheet coordinates into the image (the skip path), the folds are
 added to it. t is read from M directions of the patch at its own location (normal): there the image depends on t alone, along a straight line. All
 shifts V are exactly perpendicular to these directions. So no fold changes t, all folds commute, and undoing them is subtracting them.
 
 encode   the nearest position on the sheet: what g(t) leaves of the image goes back through the folds. Nothing in it is fitted.
-fit      a round: encode a sample of images, turn all creases by one regression, regress the images on the codes and hinges. No gradients through the network.
+fit      a round: encode a sample of images, turn all creases by one regression, regress the images on the sheet coordinates and hinges. No gradients through the network.
 Details: method_details.md in the internal repository.
 """
 import torch
@@ -41,7 +41,7 @@ def descend(apply, r, steps, pre=lambda r: r, dot=None):
 
 class Block:
     def __init__(self, maps, latent, seed=0, passes=6, cg_steps=2):
-        """maps: Dense or Conv from maps.py; latent: M, channels of the code per location; passes, cg_steps: of the encoder"""
+        """maps: Dense or Conv from maps.py; latent: M, sheet coordinates per location; passes, cg_steps: of the encoder"""
         self.passes, self.cg_steps = passes, cg_steps; self.maps, self.M, self.g = maps, latent, torch.Generator(device=dev).manual_seed(seed)
         self.N, self.c, self.V = torch.zeros(maps.window, latent, 0, device=dev), torch.zeros(0, device=dev), torch.zeros(maps.window, 0, maps.patch_dim, device=dev)
 
@@ -87,7 +87,7 @@ class Block:
     # ---------------------------------------------------------------- the encoder
     def encode(self, X, passes=None, cg_steps=None):
         """The nearest position on the sheet, for maps X. Starts at t as read from the image. Then what is left goes back through the folds, and the system of the piece t
-        is on is solved by `cg_steps` conjugate-gradient steps, each one pass there and one back; in the units of the code its average is the identity. This costs
+        is on is solved by `cg_steps` conjugate-gradient steps, each one pass there and one back; in the units of the sheet coordinates its average is the identity. This costs
         2 + 2 cg_steps passes and is repeated until `passes` are used up."""
         out = []
         for x in X.split(max(1, 64000 // self.maps.locations)):
@@ -102,7 +102,7 @@ class Block:
         passes, cg = passes or self.passes, cg_steps or self.cg_steps; assert passes % (2 + 2 * cg) == 0, f"passes must be a multiple of {2 + 2 * cg}"; return [cg] * (passes // (2 + 2 * cg))
 
     def reading(self, x, m, noise):
-        """For noisy or incomplete images (noise: variance per pixel; m: 1 or 0, the known pixels): the best linear reading of the code from the known pixels of each patch: the sheet taken as flat, bends and noise as independent errors, codes with the covariance they have at a location"""
+        """For noisy or incomplete images (noise: variance per pixel; m: 1 or 0, the known pixels): the best linear reading of the sheet coordinates from the known pixels of each patch: the sheet taken as flat, bends and noise as independent errors, sheet coordinates with the covariance they have at a location"""
         x = self.maps.rows(x) - self.middle; w = 1 / (self.rest + self.rest.mean() + noise); F, one = self.line, torch.linalg.inv(self.spread).float()
         if isinstance(m, float):
             return self.maps.unrows(torch.linalg.solve((w * F) @ F.T + one, (x * w @ F.T).T).T)
@@ -121,7 +121,7 @@ class Block:
         n = max(1, 10000 // self.maps.locations); return zip(*[q.split(n) for q in a])
 
     def fit(self, X, T, ridge=1e-6):
-        """The sheet for given codes and creases: all points regressed on t and all hinges. The directions t is read from are those that follow the t of the same
+        """The sheet for given sheet coordinates and creases: all points regressed on t and all hinges. The directions t is read from are those that follow the t of the same
         location along a straight line, least disturbed by everything else. Everything but this line is kept out of them."""
         M, C = self.M, self.maps.patch_dim; q = M + 1; G = R = A = 0
         for x, t in self.chunks(X, T):
@@ -159,8 +159,8 @@ class Block:
         l = a[:, :-1].norm(dim=1).clamp(min=1e-20); self.c = a[:, -1] / l; self.N = (a[:, :-1] / l[:, None]).T.reshape(self.maps.window, self.M, -1); return l
 
     def measure(self, T):
-        """Origin and units of the code, the sheet carried along: 0 is the mean of the codes T, and a step of length 1 moves the image by 1, on average over images and
-        directions. The average of J J' (J: slope of the sheet) is then the identity, estimated from random probes. Returns m, A: the new code is (t - m) A."""
+        """Origin and units of the sheet coordinates, the sheet carried along: 0 is the mean of the sheet coordinates T, and a step of length 1 moves the image by 1, on average over images and
+        directions. The average of J J' (J: slope of the sheet) is then the identity, estimated from random probes. Returns m, A: the new sheet coordinates are (t - m) A."""
         q = self.maps.rows(T).double(); m, C = q.mean(0), torch.cov(q.T); t = T[:max(1000, 25000 // self.maps.locations)]; on = self.activations(t)[1]; z = torch.randn(t.shape, generator=self.g, device=dev); z = z if self.maps.locations > 1 else torch.linalg.qr(z)[0] * len(z) ** 0.5
         H = gram(self.maps.rows(z), self.maps.rows(self.back(self.slope(z, on), on))) / (len(z) * self.maps.locations); A = torch.linalg.cholesky((H + H.T) / 2); self.spread = A.T @ C @ A; Ai, A, m = torch.linalg.inv(A).float(), A.float(), m.float()        
         self.b, self.L = self.b + (m @ self.L).sum(0), Ai @ self.L; self.middle, self.line = self.middle + m @ self.line, Ai @ self.line; self.read = self.read @ A

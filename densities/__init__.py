@@ -1,7 +1,7 @@
-"""Densities of the latent codes, fitted after the block and separate from it. A density is made from latent codes and offers
+"""Densities of the sheet coordinates, fitted after the block and separate from it. A density is made from sheet coordinates and offers
 
-    loglik(T)             log-density of every code
-    sample(n, g)          n new codes
+    loglik(T)             log-density of the sheet coordinates of every image
+    sample(n, g)          sheet coordinates of n new images
 
 and, if it is to help with noisy or incomplete images (foldnet.py, likeliest):
 
@@ -11,7 +11,7 @@ and, if it is to help with noisy or incomplete images (foldnet.py, likeliest):
 
 The step is the same for every density; only these three depend on it.
 
-Mixture takes any code, a feature map as one vector; with one Gaussian it is a Gaussian with full covariance. AutoregressiveMixture needs a code with locations.
+Mixture takes any sheet coordinates, a feature map as one vector; with one Gaussian it is a Gaussian with full covariance. AutoregressiveMixture needs sheet coordinates with locations.
 """
 from .autoregressive import AutoregressiveMixture
 from .mixture import Mixture
