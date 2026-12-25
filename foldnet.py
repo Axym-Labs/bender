@@ -1,11 +1,13 @@
-"""The network: a block (encoder and decoder) and a density of its latent codes, their hyperparameters, and what the two can be used for.
+"""The network: blocks, a density of the sheet coordinates, their hyperparameters, and what they can be used for.
 
     net = FoldNet(Config.preset("conv", colours=3, size=32)).fit(X)          # X: images as rows of pixels
     net.encode(X)  net.decode(T)                                            # reduce dimensions, and back
     net.generate(100)  net.denoise(X, noise)  net.fill_in(X, known)  net.log_density(X)  net.cluster(X)
 
-The block unfolds (encoder) and folds (decoder) and knows nothing of the density: it is fitted first, the density afterwards on the codes of the same images. Where both are needed,
-as for noisy or incomplete images, they are put together here.
+The assumed generative process is a simple density on a flat sheet and a scrambling of the sheet into the images: blocks of parallel folds, one after the other. The generative path of the
+network (decode) is that scrambling, its forward path (encode) the unscrambling, the exact inverse; both are the composition of the blocks. The blocks know nothing of the density: they are
+fitted first, the density afterwards on the sheet coordinates of the same images, and it does the rest. Where both are needed, as for noisy or incomplete images, they are put together here.
+FoldNet.known gives a network that is not fitted but given: the assumed generative process itself, with known folds and density, as the controls use it.
 """
 from dataclasses import asdict, dataclass
 
@@ -22,13 +24,13 @@ class Config:
     block: str = "dense"                # dense, or conv: patches of patch x patch pixels, kernels over kernel x kernel locations
     patch: int = 4
     kernel: int = 3
-    latent: int = 50                    # channels of the code, per location (dense: in all)
+    latent: int = 50                    # sheet coordinates per location (dense: in all)
     folds: int = 2000
     passes: int = 6                     # through the block, in the encoder; a multiple of 2 + 2 cg_steps
     cg_steps: int = 2
     rounds: int = 160                   # of the fit: the search budget
     points: int = 640000                # locations of images per round, as far as there are
-    density: str = "mixture"            # of the codes, whichever block made them: mixture (over the whole code) or autoregressive (location by location, for codes with locations)
+    density: str = "mixture"            # of the sheet coordinates, whichever block made them: mixture (over all of them) or autoregressive (location by location, for sheet coordinates with locations)
     components: int = 100
     seed: int = 0
 
@@ -40,11 +42,25 @@ class Config:
 
 class FoldNet:
     def __init__(self, config):
-        c = self.config = config; self.maps = Dense(c.colours * c.size ** 2) if c.block == "dense" else Conv(c.size, c.colours, c.patch, c.kernel); self.block = self.density = None
-        assert c.latent < self.maps.patch_dim, "the code must be smaller than a patch: something has to be left for the shifts"; assert c.density == "mixture" or self.maps.locations > 1, "an autoregressive density needs a code with locations"
+        c = self.config = config; self.maps = Dense(c.colours * c.size ** 2) if c.block == "dense" else Conv(c.size, c.colours, c.patch, c.kernel); self.blocks, self.density = [], None       # blocks: from the image inwards
+        assert c.latent < self.maps.patch_dim, "fewer sheet coordinates than a patch has pixels: something has to be left for the shifts"; assert c.density == "mixture" or self.maps.locations > 1, "an autoregressive density needs sheet coordinates with locations"
+
+    @classmethod
+    def known(cls, config, blocks, density=None):
+        """A network that is given, not fitted. blocks: from the image inwards, their folds set (Block.load); density: anything with sample(n, generator) that returns sheet coordinates"""
+        net = cls(config); net.blocks, net.density = list(blocks), density; return net
 
     @property
-    def code_size(self):
+    def block(self):
+        """the block of a network that has one"""
+        assert len(self.blocks) == 1, "this needs a network with one block"; return self.blocks[0]
+
+    @block.setter
+    def block(self, B):
+        self.blocks = [B]
+
+    @property
+    def sheet_coordinates(self):
         """numbers per image"""
         return self.config.latent * self.maps.locations
 
@@ -64,18 +80,26 @@ class FoldNet:
 
     # ---------------------------------------------------------------- modes of operation
     def encode(self, X, **how):
-        """images -> codes. how: passes, cg_steps, if they are to differ from the configuration"""
-        return self.block.encode(self.block.split(X), **how)
+        """The forward path, images -> sheet coordinates: through the blocks from the image inwards. how: passes, cg_steps, if they are to differ from the configuration"""
+        t = self.blocks[0].split(X)
+        for B in self.blocks:
+            t = B.encode(t, **how)
+        return t
 
     def decode(self, T):
-        return torch.cat([self.block.join(self.block.decode(t)[0]) for t in T.split(1000)])
+        """The generative path, sheet coordinates -> images: back through the blocks"""
+        def path(t):
+            for B in self.blocks[::-1]:
+                t = B.decode(t)[0]
+            return self.blocks[0].join(t)
+        return torch.cat([path(t) for t in T.split(1000)])
 
     def generate(self, n, seed=0):
         return self.decode(self.density.sample(n, torch.Generator(device=dev).manual_seed(seed)))
 
     def likeliest(self, x, noise=0.0, known=None, passes=None, cg_steps=None):
-        """The likeliest codes of maps x with noise of this variance in every pixel, or of which only some pixels are known (known: 1 or 0). The block says how a code has to move
-        to come nearer to what is known of the image, the density where codes are likely; a step solves for both together."""
+        """The likeliest sheet coordinates of maps x with noise of this variance in every pixel, or of which only some pixels are known (known: 1 or 0). The block says how they have to move
+        to come nearer to what is known of the image, the density where sheet coordinates are likely; a step solves for both together."""
         B, p, s2, out = self.block, self.density, self.block.left + noise, []; pre = p.preconditioner(1.0 if known is None else float(known.mean()), s2)
         for i in range(0, len(x), 1000):
             a, m = x[i:i + 1000], 1.0 if known is None else known[i:i + 1000]; t = B.reading(a, m, noise)
@@ -93,7 +117,7 @@ class FoldNet:
         return torch.where(known, X, self.decode(self.likeliest(self.block.split(X), known=self.maps.split(known.float()), **how)))
 
     def log_density(self, X):
-        """of the codes; low for anomalies"""
+        """of the sheet coordinates; low for anomalies"""
         return self.density.loglik(self.encode(X))
 
     def cluster(self, X):
@@ -102,7 +126,9 @@ class FoldNet:
 
     def error(self, X, **how):
         """share of the variance of the images X that is lost by encoding and decoding them"""
-        return self.block.error(X, **how)
+        if len(self.blocks) == 1:
+            return self.block.error(X, **how)
+        X = torch.as_tensor(X, device=dev, dtype=torch.float32); return float(sum(((x - self.decode(self.encode(x, **how))) ** 2).double().sum() for x in X.split(1000)) / ((X - X.mean(0)) ** 2).double().sum())
 
     # ---------------------------------------------------------------- saving
     def save(self, path):

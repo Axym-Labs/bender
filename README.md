@@ -42,5 +42,5 @@ Run the controls after every change to the method.
 | `baselines/autoencoder.py` | An ordinary convolutional autoencoder with a code of the same size |
 | `baselines/pca.py` | PCA |
 | `run.py` | Fit a network to MNIST or CIFAR-100 and compare it with PCA |
-| `controls.py`, `controls_sheets.py` | Controls with known truth: sheets with known folds, and data without folds |
+| `controls.py` | Controls with known truth: the assumed generative process as a network with known folds (its generative path makes the data), and data without folds |
 | `data.py` | Data sets, and Gaussian points with the same covariance |
