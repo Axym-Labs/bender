@@ -5,7 +5,7 @@
     ./run.sh controls.py foldfree    # data without folds: the error must not fall below PCA's (last case is a known failure)
     --cases 0 3 runs these cases only; the cases are independent and can run side by side.
 
-The folded sheets come from the assumed generative process itself: a network that is not fitted but given (`process`, a FoldNet): a simple density on a flat sheet of d dimensions in R^100
+The folded sheets come from the assumed generative process itself: a network that is not fitted but given (`process`, a BENDER): a simple density on a flat sheet of d dimensions in R^100
 and one block of known parallel folds, all normals in the sheet and all shifts off it. Its generative path makes the data, its forward path is the truth the fitted network is compared
 with. In the last four cases the folds put 0.5 to 0.75 of the variance off the sheet, so that PCA's top d directions are far from it. The fitted block gets 40 times as many folds.
 """
@@ -16,7 +16,7 @@ import numpy as np
 import torch
 
 import blocks
-from foldnet import Config, FoldNet
+from bender import Config, BENDER
 
 D = 100
 unit = lambda v: v / np.linalg.norm(v)
@@ -43,7 +43,7 @@ def known_block(A, n, c, u):
 
 def process(kind, d, k, seed=11, spectrum=None, off_share=None):
     """The assumed generative process with known truth: a density `kind` on a flat sheet, bent by one block of k parallel folds. off_share: shifts rescaled so that the folds put about
-    this share of the total variance off the sheet. Returns the network (FoldNet), that share, and a basis of the sheet."""
+    this share of the total variance off the sheet. Returns the network (BENDER), that share, and a basis of the sheet."""
     rng = np.random.default_rng(seed); A, _ = np.linalg.qr(rng.normal(size=(D, d))); flat = Flat(kind, d, rng, spectrum)
 
     def build(scale):
@@ -55,7 +55,7 @@ def process(kind, d, k, seed=11, spectrum=None, off_share=None):
     if off_share is not None:
         for _ in range(12):
             scale *= np.sqrt(off_share / build(scale)[1])
-    B, share = build(scale); return FoldNet.known(Config(colours=1, size=10, latent=d, folds=k), [B], flat), share, A
+    B, share = build(scale); return BENDER.known(Config(colours=1, size=10, latent=d, folds=k), [B], flat), share, A
 
 
 def flat_error(Uf, Ut, Xt, d, fold=lambda y: y):
@@ -65,7 +65,7 @@ def flat_error(Uf, Ut, Xt, d, fold=lambda y: y):
 
 
 def fit(X, latent, folds, a):
-    return FoldNet(Config(colours=1, size=10, latent=latent, folds=folds, rounds=a.rounds, seed=a.seed)).fit_block(X)
+    return BENDER(Config(colours=1, size=10, latent=latent, folds=folds, rounds=a.rounds, seed=a.seed)).fit_block(X)
 
 
 FOLDED = [("uniform", 50, 10, {}), ("clusters", 50, 10, {}), ("sparse", 50, 10, {}), ("uniform", 20, 10, {}),

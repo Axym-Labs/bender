@@ -6,7 +6,7 @@ import torch
 
 from baselines.gradient import network, train
 from blocks import dev
-from foldnet import Config, FoldNet
+from bender import Config, BENDER
 from paired import PairedLoss, contrast, paired_axes
 
 
@@ -63,7 +63,7 @@ class Paired(unittest.TestCase):
             cfg = Config(
                 size=4, colours=1, block=block, latent=2, patch=2, folds=3, rounds=2
             )
-            net = FoldNet(cfg).fit_block(x, pairs=(x, y))
+            net = BENDER(cfg).fit_block(x, pairs=(x, y))
             b = net.block
             torch.testing.assert_close(b.normal, b.paired_normal)
             torch.testing.assert_close(

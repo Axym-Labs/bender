@@ -1,22 +1,75 @@
-# foldnet
+# BENDER
 
-Networks constructed forward to unfold data. The assumption is that data comes from a low-dimensional
-latent space with a simple density, carried into the ambient space by a series of invertible folds
-`x + relu(n·x - c) v`, with noise added. A block is a folded sheet, found from the data by regressions. An
-image is encoded as the nearest position on the sheet (its sheet coordinates) and decoded from it; without folds this is PCA. The forward fit uses no gradients. A separate baseline trains the same sheets by backpropagation.
+**Autoencoders derived from a generative model of bent sheets**
 
-Requirements, progress and a description of the method (`artifacts/method_details.md`) are in
-`../foldnet-internal/01_exploration/`; earlier code is in `../foldnet-internal/archive/`.
+[Research update](https://axym.org/work/bender/) · [Geometry and admissible nonlinearities](GEOMETRY.md) · [Code](https://github.com/Axym-Labs/bender)
+
+Suppose a low-dimensional distribution is embedded in successively larger
+spaces. Each stage adds transverse variation and bends the result while
+preserving certain linear readings. A residual decoder implements these
+operations. Its inverse on a noiseless sheet is explicit. For an observation
+off the sheet, the encoder takes a local step towards its closest point.
+Each subsequent block receives the corrected coordinates.
+
+Fit the same type of decoder either by **forward construction** (local
+regressions without end-to-end backpropagation) or by **gradient training**
+through the encoder and decoder. Once fitted, the model can reduce
+dimension, reconstruct, sample, and infer missing values. A density of
+codes also supports clustering and anomaly scoring.
 
 ## Setup
 
-```
-uv sync            # Python >= 3.11, NumPy, torch (GPU); --extra analysis for UMAPs
+Use Python 3.11 or later and a CUDA GPU for the image experiments.
+The small unit tests also run on CPU.
+
+```bash
+uv sync
+./run.sh -m unittest discover
+# Additional dependencies for Inception FID and the token experiments
+uv pip install pytorch-fid==0.3.0 pillow
 ```
 
-Data is read from `~/main/data` (MNIST, CIFAR-100).
+Set `BENDER_DATA` to a data directory (default `~/main/data`).
+Place the four uncompressed MNIST IDX files in `MNIST/raw/` and the
+official CIFAR-100 Python files in `cifar-100/cifar-100-python/`
+under that directory. Only load trusted dataset archives and checkpoints.
 
-## Run
+## Four-block experiments
+
+The small configuration uses three shared 2×2 patch stages with 3×3
+kernels, followed by a dense block with a nonlinear branch. The code
+has 256 coordinates. Channel caps of 6, 12 and 24 adapt to grayscale
+by the same strict bound at each block. MNIST is zero padded to 32×32.
+The wide gradient comparison uses caps of 10, 36 and 128.
+
+```bash
+for dataset in mnist cifar100; do
+    for fit in forward gradient; do
+        stem="outputs/$dataset-$fit"
+        ./run.sh experiment.py "$dataset" "$fit" --out "$stem"
+        ./run.sh evaluate.py "$dataset" "$stem.pt" --test --out "$stem-test"
+    done
+done
+```
+
+Use `paired` in place of `forward` for the optional local paired prior.
+Add `--wide` to **both** commands for the 100-epoch gradient comparison.
+The gradient loss defaults to squared error with a whitened partner loss
+at weight 0.02. Use `--l1` or `--weight` on the training command for the
+loss comparisons. Training reports validation scores. Evaluation defaults
+to validation and writes JSON plus a tensor file of example images.
+
+The 8-NN readout uses cosine distance after training-set whitening. The
+relative error is squared pixel error divided by total centered pixel
+variation. Sampling fits a separate unconditional flow on the frozen
+codes. For CIFAR-100, the evaluation uses the 2,048 Inception features of
+`pytorch-fid`. The first run downloads its weights. MNIST uses the
+penultimate activations of a digit classifier trained only for evaluation.
+Distances in those two feature spaces have different units. MNIST also
+uses a Gaussian mixture for the latent modes. Set `--updates 0` to skip
+the flow. The encoder and decoder stay fixed during all evaluations.
+
+## Single blocks and synthetic controls
 
 ```
 ./run.sh run.py                                                # MNIST, dense block, about 40 s
@@ -29,7 +82,7 @@ Data is read from `~/main/data` (MNIST, CIFAR-100).
 
 The projection encoder starts with a linear reading and makes one correction with one
 conjugate-gradient step. This costs four directional passes per block. The earlier
-six-pass schedule is available with `--passes 6 --cg_steps 2`. Saved FoldNet configurations
+six-pass schedule is available with `--passes 6 --cg_steps 2`. Saved BENDER configurations
 retain their original schedule. The gradient baseline now uses the same projection by default. Each next block receives
 the corrected sheet coordinates. The `--encoder back` and `--encoder stack` controls
 count learned updates with `--passes`. Use `--encoder back --priors none` for the
@@ -123,22 +176,54 @@ reconstruction = block.join(extended.decode(t))
 Use `price=...` in place of `extra` to retain residual eigenvalues above
 that threshold. The experimental `price="noise"` assumes isotropic noise
 and a noise-dominated median eigenvalue. Neither condition is guaranteed.
-See `../foldnet-internal/01_exploration/artifacts/bridge/` for the
-CIFAR-100 comparison. Run `./run.sh baselines/test_residual.py` for focused checks.
+Run `./run.sh baselines/test_residual.py` for focused checks.
 
-Run the controls after every change to the method.
+## Other nonlinearities
+
+The bend `x + V phi(N x - c)` has inverse `x - V phi(N x - c)` whenever
+`N V = 0`. The [general shear](blocks/bends.py) accepts a callable.
+`./run.sh run.py --phi tanh` and `--phi softplus` exercise two additional
+differentiable profiles. The experiments use ReLU.
+
+## Token BENDER
+
+[Token BENDER](token_bender.py) models a shared latent as a grid of
+token coordinates. A patch can borrow information from a source patch
+whose conditional log probability is a positional bias plus a scaled
+query–key inner product, up to normalization. Its expected value vector
+is a softmax-weighted sum. Attention reads only the unchanged coordinates
+and the resulting shift lies in their orthogonal complement. This makes
+the complete bend exactly invertible even if the attention map itself
+loses information. See [the numerical checks](test_token_bender.py).
+Run `./run.sh token_experiment.py mnist token --out outputs/mnist-token`.
+Use `ae` in place of `token` for the transformer autoencoder, or
+`cifar100` and `tiny` for the color datasets. These 20-epoch pilot runs use
+validation data. The Tiny ImageNet release goes under `tiny-imagenet-200/`.
 
 ## Files
 
 | File | Content |
 |---|---|
-| `foldnet.py` | The network: blocks and a density of the sheet coordinates, all hyperparameters (`Config`), modes of operation (encode, decode, generate, denoise, fill in, cluster, anomalies) |
+| `experiment.py`, `evaluate.py` | Four-block training and evaluation |
+| `blocks/stack.py` | Forward fit with an intermediate sensitivity prior |
+| `bender.py` | The network: blocks and a density of the sheet coordinates, all hyperparameters (`Config`), modes of operation (encode, decode, generate, denoise, fill in, cluster, anomalies) |
 | `blocks/block.py` | The method, once for both kinds of block: sheet, encoder, regressions, fit |
 | `blocks/maps.py` | How weights act on images: `Dense` (one location) and `Conv` (patches, weights shared over locations) |
 | `densities/` | Densities of the sheet coordinates, each with sampling and, if it can guide the encoder, its score: mixture of Gaussians, autoregressive mixture for feature maps |
-| `baselines/gradient.py` | The same network (a `FoldNet`, one block or several) trained end to end by backpropagation through its forward and generative path; also stacked blocks as encoder |
+| `baselines/gradient.py` | The same network (a `BENDER`, one block or several) trained end to end by backpropagation through its forward and generative path; also stacked blocks as encoder |
 | `baselines/autoencoder.py` | An ordinary convolutional autoencoder with a code of the same size |
 | `baselines/pca.py` | PCA |
 | `run.py` | Fit a network to MNIST or CIFAR-100 and compare it with PCA |
 | `controls.py` | Controls with known truth: the assumed generative process as a network with known folds (its generative path makes the data), and data without folds |
 | `data.py` | Data sets, and Gaussian points with the same covariance |
+
+## Citation
+
+```bibtex
+@misc{wiest2026bender,
+  title = {{BENDER}: Autoencoders from Bent Sheets},
+  author = {Wiest, Davide},
+  year = {2026},
+  url = {https://axym.org/work/bender/}
+}
+```

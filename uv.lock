@@ -279,7 +279,7 @@ wheels = [
 ]
 
 [[package]]
-name = "foldnet"
+name = "bender"
 version = "0.1.0"
 source = { virtual = "." }
 dependencies = [

@@ -4,7 +4,7 @@
     ./run.sh run.py                                  # MNIST, dense block, 50 sheet coordinates, 2,000 folds
     ./run.sh run.py --data cifar100 --block conv --density autoregressive     # CIFAR-100, convolutional block, 4 latent channels at 8 x 8 locations, 500 folds
     --gaussian                                       # control: Gaussian points with the covariance of the images; no folds to find
-    --folds 1000 --passes 12 ...                     # any hyperparameter of Config in foldnet.py
+    --folds 1000 --passes 12 ...                     # any hyperparameter of Config in bender.py
 
 Error: encode every image as its nearest position on the folded sheet, decode it, compare. Share of the variance of the test images that is lost. PCA keeps as many
 numbers per image.
@@ -18,7 +18,7 @@ import torch
 import data
 from baselines.pca import pca_error
 from blocks import dev
-from foldnet import Config, FoldNet
+from bender import Config, BENDER
 
 
 def main():
@@ -27,7 +27,7 @@ def main():
         if f.name not in ("size", "colours"):
             ap.add_argument("--" + f.name, type=f.type if f.type in (int, float, str) else int)
     a = ap.parse_args(); sets, shape = data.load(a.data); Xf, Xv, Xt = data.gaussian(sets, a.seed or 0) if a.gaussian else sets; own = ("data", "gaussian", "every", "save", "block")
-    net = FoldNet(Config.preset(a.block or "dense", **shape, **{k: v for k, v in vars(a).items() if k not in own and v is not None})); c = net.config; e0 = pca_error(Xf, Xt, net.sheet_coordinates); spent, last = 0.0, time.time()
+    net = BENDER(Config.preset(a.block or "dense", **shape, **{k: v for k, v in vars(a).items() if k not in own and v is not None})); c = net.config; e0 = pca_error(Xf, Xt, net.sheet_coordinates); spent, last = 0.0, time.time()
     print(f"{a.data}{' (Gaussian)' if a.gaussian else ''}, {c.block} block, {net.sheet_coordinates} numbers per image, {c.folds} folds. PCA {e0:.4f}\nround  test    below PCA  held out  fitting  time without reports", flush=True)
 
     def report(r, net):

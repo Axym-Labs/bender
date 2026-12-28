@@ -1,0 +1,10 @@
+cff-version: 1.2.0
+message: "If you use BENDER, please cite this software."
+type: software
+title: "BENDER"
+authors:
+  - family-names: Wiest
+    given-names: Davide
+repository-code: "https://github.com/Axym-Labs/bender"
+url: "https://axym.org/work/bender/"
+date-released: 2026-12-28

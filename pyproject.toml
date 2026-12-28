@@ -1,7 +1,7 @@
 [project]
-name = "foldnet"
+name = "bender"
 version = "0.1.0"
-description = "Networks constructed forward, fold by fold, to unfold data"
+description = "BENDER — Autoencoders derived from a generative model of bent sheets"
 requires-python = ">=3.11"
 dependencies = ["numpy", "torch>=2.16.0"]
 

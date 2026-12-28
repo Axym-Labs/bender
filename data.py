@@ -6,7 +6,7 @@ import pickle
 import numpy as np
 import torch
 
-HOME = os.path.expanduser("~/main/data/")
+HOME = os.path.join(os.path.expanduser(os.getenv("BENDER_DATA", "~/main/data")), "")
 
 
 def mnist(path=HOME + "MNIST/raw/"):

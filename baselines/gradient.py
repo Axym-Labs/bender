@@ -25,7 +25,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import data
 from blocks import DEFAULT_CG_STEPS, Block, Dense, dev
 from baselines.priors import MODES, sheet_priors
-from foldnet import Config, FoldNet
+from bender import Config, BENDER
 
 
 class Learned(Block):
@@ -69,15 +69,16 @@ class Learned(Block):
         return torch.cat(out)
 
     def state(s):
-        return {n: v.detach().clone() for n, v in s.w.items()}
+        return {n: v.detach().clone() for n, v in s.w.items()} | ({"phi": s.phi} if s.phi != "relu" else {})
 
     def load(s, state):
-        s.w = {n: v.to(dev) for n, v in state.items() if n != "mean"}; return s.sheet()
+        s.phi = state.get("phi", "relu")
+        s.w = {n: v.to(dev) for n, v in state.items() if n not in ("mean","phi")}; return s.sheet()
 
 
-def network(X, shape, block, latent, folds, passes=None, encoder="project", patch=4, kernel=3, kind=Learned, *, cg_steps=DEFAULT_CG_STEPS):
-    """A FoldNet to be trained, for images X (rows). latent, folds: one number per block, from the image inwards; every block starts at the principal directions of its inputs"""
-    net = FoldNet(Config(**shape, block=block, patch=patch, kernel=kernel, latent=latent[-1], folds=folds[0])); assert len(latent) == 1 or block == "dense", "several blocks: dense only"; maps, x = net.maps, X
+def network(X, shape, block, latent, folds, passes=None, encoder="project", patch=4, kernel=3, kind=Learned, *, cg_steps=DEFAULT_CG_STEPS, phi="relu"):
+    """A BENDER to be trained, for images X (rows). latent, folds: one number per block, from the image inwards; every block starts at the principal directions of its inputs"""
+    net = BENDER(Config(**shape, block=block, patch=patch, kernel=kernel, latent=latent[-1], folds=folds[0], phi=phi)); assert len(latent) == 1 or block == "dense", "several blocks: dense only"; maps, x = net.maps, X
     if passes is None:
         passes = 2 + 2 * cg_steps if encoder == "project" else 3
     if encoder == "project":
@@ -86,6 +87,7 @@ def network(X, shape, block, latent, folds, passes=None, encoder="project", patc
         net.config.passes, net.config.cg_steps = passes, cg_steps
     for M, k in zip(latent, folds, strict=True):
         layer = kind(maps, M, encoder).start(x, k, passes)
+        layer.phi = phi
         if encoder == "project":
             layer.passes, layer.cg_steps = passes, cg_steps
         net.blocks.append(layer)
@@ -129,12 +131,13 @@ def train(net, X, epochs, batch=256, lr=1e-3, report=None, *, priors="both", obj
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter); ap.add_argument("--data", choices=data.SETS, default="mnist"); ap.add_argument("--block", choices=["dense", "conv"], default="dense"); ap.add_argument("--encoder", choices=["project", "back", "stack"], default="project")
     ap.add_argument("--priors", choices=MODES, default="both")
+    ap.add_argument("--phi", choices=["relu","tanh","softplus"], default="relu")
     ap.add_argument("--latent", default="50"); ap.add_argument("--folds", default="2000")
     ap.add_argument("--passes", type=int, help="Directional passes for project (default one correction), learned updates otherwise (default 3)")
     ap.add_argument("--cg_steps", type=int, default=DEFAULT_CG_STEPS)
     for n, v in (("patch", 4), ("kernel", 3), ("epochs", 120), ("batch", 256), ("seed", 0)): ap.add_argument("--" + n, type=int, default=v)
     ap.add_argument("--lr", type=float, default=1e-3); ap.add_argument("--save"); a = ap.parse_args(); torch.manual_seed(a.seed); (Xf, Xv, Xt), shape = data.load(a.data); mean = Xf.mean(0); W = [int(v) for v in a.latent.split(",")]; K = [int(v) for v in a.folds.split(",")]; K = K * len(W) if len(K) == 1 else K
-    net = network(Xf - mean, shape, a.block, W, K, a.passes, a.encoder, a.patch, a.kernel, cg_steps=a.cg_steps)
+    net = network(Xf - mean, shape, a.block, W, K, a.passes, a.encoder, a.patch, a.kernel, cg_steps=a.cg_steps, phi=a.phi)
     passes = net.blocks[0].passes if a.encoder == "project" else len(net.blocks[0].steps)
     t0 = time.time()
 

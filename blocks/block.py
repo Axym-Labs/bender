@@ -1,18 +1,19 @@
 """One strict block of parallel folds, dense or convolutional, built forward by regressions, on the GPU.
 
 The block is a folded sheet. The sheet coordinates t, M channels at every spatial location, give the image
-    g(t) = b + t L + relu(t N - c) V.
+    g(t) = b + t L + phi(t N - c) V.
 Every matrix acts as given in maps.py: as a matrix (dense), or as a convolution over locations. t L carries the sheet coordinates into the image (the skip path), the folds are
 added to it. t is read from M directions of the patch at its own location (normal): there the image depends on t alone, along a straight line. All
 shifts V are exactly perpendicular to these directions. So no fold changes t, all folds commute, and undoing them is subtracting them.
 
 encode   the nearest position on the sheet: what g(t) leaves of the image goes back through the folds. Nothing in it is fitted.
 fit      a round: encode a sample of images, turn all creases by one regression, regress the images on the sheet coordinates and hinges. No gradients through the network.
-Details: method_details.md in the internal repository.
+See GEOMETRY.md for the assumptions and the special role of ReLU.
 """
 import torch
 
 from paired import paired_axes
+from .bends import ACTIVATIONS
 
 dev = "cuda" if torch.cuda.is_available() else "cpu"
 f64 = torch.float64
@@ -46,8 +47,11 @@ def descend(apply, r, steps, pre=lambda r: r, dot=None):
 class Block:
     paired_normal = None
 
-    def __init__(self, maps, latent, seed=0, passes=DEFAULT_PASSES, cg_steps=DEFAULT_CG_STEPS):
+    def __init__(self, maps, latent, seed=0, passes=DEFAULT_PASSES, cg_steps=DEFAULT_CG_STEPS, *, phi="relu"):
         """maps: Dense or Conv from maps.py; latent: M, sheet coordinates per location; passes, cg_steps: of the encoder"""
+        if phi not in ACTIVATIONS:
+            raise ValueError(f"Unknown bend profile {phi}")
+        self.phi = phi
         self.passes, self.cg_steps = passes, cg_steps; self.maps, self.M, self.g = maps, latent, torch.Generator(device=dev).manual_seed(seed)
         self.N, self.c, self.V = torch.zeros(maps.window, latent, 0, device=dev), torch.zeros(0, device=dev), torch.zeros(maps.window, 0, maps.patch_dim, device=dev)
 
@@ -65,15 +69,16 @@ class Block:
 
     # ---------------------------------------------------------------- the sheet
     def activations(self, t):
-        """the folds' hinges relu(t N - c), and which folds are on"""
-        s = self.maps.apply(t, self.N) - self.maps.shape(self.c); on = (s > 0).to(t.dtype); return s * on, on
+        """Feature values and slopes, the latter an active-set indicator for ReLU."""
+        s = self.maps.apply(t, self.N) - self.maps.shape(self.c)
+        return ACTIVATIONS[self.phi](s)
 
     def decode(self, t):
-        """g(t) as a map, and which folds are on"""
+        """g(t) as a map, and the slopes of the bend profiles"""
         h, on = self.activations(t); return self.maps.shape(self.b) + self.maps.apply(t, self.L) + self.maps.apply(h, self.V), on
 
     def slope(self, p, on):
-        """how g changes when t changes by p, on the piece given by `on`"""
+        """how g changes when t changes by p, at the slopes given by `on`"""
         return self.maps.apply(p, self.L) + self.maps.apply(self.maps.apply(p, self.N) * on, self.V)
 
     def back(self, r, on):
@@ -133,6 +138,9 @@ class Block:
         ridge = 1e-5 * S.trace() / len(S)
         return torch.linalg.qr(torch.linalg.solve(S + ridge * eye(len(S)), F[1:].T))[0]
 
+    def coefficients(self, G, R, W, F, T, energy, ridge):
+        return W
+
     def fit(self, X, T, ridge=1e-6):
         """The sheet for given sheet coordinates and creases: all points regressed on t and all hinges. The directions t is read from are those that follow the t of the same
         location along a straight line, least disturbed by everything else. Everything but this line is kept out of them."""
@@ -141,6 +149,7 @@ class Block:
             Z, y = self.features(t), self.maps.rows(x); G, R = G + gram(Z, Z), R + gram(Z, y); a = torch.cat([torch.ones(len(y), 1, device=dev), self.maps.rows(t), y], 1); A = A + gram(a, a)
         W = torch.cholesky_solve(R, root(G, ridge)); F = torch.linalg.solve(A[:q, :q], A[:q, q:]); S = (A[q:, q:] - A[q:, :q] @ F) / A[0, 0]                      # F: the line; S: covariance of what it leaves
         Q = self.regression_normal(S, F)
+        W = self.coefficients(G, R, W, F, T, A[q:, q:].trace(), ridge)
         W = W - W @ Q @ Q.T; own = 1 + self.maps.window // 2 * (M + self.folds); W[0] += F[0] @ Q @ Q.T; W[own:own + M] += F[1:] @ Q @ Q.T
         w = W[1:].reshape(self.maps.window, M + self.folds, C).float(); self.b, self.L, self.V = W[0].float(), w[:, :M], w[:, M:]
         self.normal, self.read, self.middle, self.line, self.rest = Q.float(), (Q @ torch.linalg.inv(F[1:] @ Q)).float(), F[0].float(), F[1:].float(), S.diagonal().float()
@@ -152,15 +161,15 @@ class Block:
         self.c = (u[torch.randint(len(u), (k,), generator=self.g, device=dev)] * n).sum(1); self.N = n.T.reshape(self.maps.window, self.M, k); self.V = torch.zeros(self.maps.window, k, self.maps.patch_dim, device=dev)
 
     def turn(self, X, T, solves=5):
-        """All creases by one regression. With the sides fixed, changes dn_j, dc_j move the points relative to the creases by m_j = t . dn_j - dc_j and the image by
-        (m on the far side) V, linear in all of them together. What the block leaves is regressed on this, with the shifts free to follow. Offsets have a
+        """All creases by one regression. With local slopes fixed, changes dn_j, dc_j move the points relative to the creases by m_j = t . dn_j - dc_j and the image by
+        (m times the local slope) V, linear in all of them together. What the block leaves is regressed on this, with the shifts free to follow. Offsets have a
         prior around the middle, with the weight of one observation: it brings creases back that have left the data."""
         k, M, maps = self.folds, self.M, self.maps; y, on = self.decode(T); E = X - y; Rt = root(sum(gram(Z, Z) for t, in self.chunks(T) for Z in [self.features(t)]), 1e-6); h = torch.cat([T, self.activations(T)[0]], 1)
         def free(e):
             """what t and the hinges cannot explain"""
             b = torch.cat([maps.rows(e).sum(0).double()[None], maps.correlate(h, e).reshape(-1, maps.patch_dim)]); w = torch.cholesky_solve(b, Rt).float(); return e - maps.shape(w[0]) - maps.apply(h, w[1:].reshape(maps.window, M + k, maps.patch_dim))
         u = maps.around(T); u = torch.cat([u, -torch.ones(len(u), 1, device=dev)], 1); D = u.shape[1]; o = maps.rows(on); v2 = (self.V ** 2).sum((0, 2)); prior = float((E ** 2).mean()) * len(T) / self.total
-        H = sum(a.T @ (b[:, :, None] * b[:, None, :]).reshape(len(b), -1) for a, b in zip(o.split(5000), u.split(5000))).reshape(k, D, D) * v2[:, None, None]; low = torch.full((D,), 1e-6 * len(u) * float(v2.mean()) + 1e-20, device=dev); low[-1] = prior + 1e-20
+        H = sum(a.T @ (b[:, :, None] * b[:, None, :]).reshape(len(b), -1) for a, b in zip(o.square().split(5000), u.split(5000))).reshape(k, D, D) * v2[:, None, None]; low = torch.full((D,), 1e-6 * len(u) * float(v2.mean()) + 1e-20, device=dev); low[-1] = prior + 1e-20
         Hi = torch.linalg.inv((H + torch.diag_embed(1e-5 * H.diagonal(dim1=1, dim2=2).amax(1, keepdim=True) + low)).double()).float(); last = torch.zeros(D, device=dev); last[-1] = prior
         back = lambda e: (maps.rows(maps.adjoint(free(e), self.V)) * o).T @ u; apply = lambda y: back(maps.apply(maps.unrows(u @ y.T) * on, self.V)) + last * y
         y = descend(apply, back(E) - last * self.creases(), solves, lambda r: (Hi @ r[:, :, None])[..., 0], lambda a, b: (a * b).sum()); self.set_creases(self.creases() + y)
@@ -170,6 +179,11 @@ class Block:
         return torch.cat([self.N.reshape(-1, self.folds).T, self.c[:, None]], 1)
 
     def set_creases(self, a):
+        if self.phi != "relu":
+            # Changing preactivation scale would change the function.
+            self.c = a[:, -1]
+            self.N = a[:, :-1].T.reshape(self.maps.window, self.M, -1)
+            return torch.ones_like(self.c)
         l = a[:, :-1].norm(dim=1).clamp(min=1e-20); self.c = a[:, -1] / l; self.N = (a[:, :-1] / l[:, None]).T.reshape(self.maps.window, self.M, -1); return l
 
     def measure(self, T):
@@ -184,7 +198,7 @@ class Block:
 
     # ---------------------------------------------------------------- saving
     def state(self):
-        return {n: getattr(self, n) for n in ("N", "c", "b", "L", "V", "normal", "read", "middle", "line", "rest", "left", "spread")}
+        return {"phi": self.phi} | {n: getattr(self, n) for n in ("N", "c", "b", "L", "V", "normal", "read", "middle", "line", "rest", "left", "spread")}
 
     def load(self, state):
         for n, v in state.items():
@@ -192,12 +206,12 @@ class Block:
         return self
 
 
-def fit_block(X, maps, latent, folds, rounds=160, points=640000, seed=0, passes=DEFAULT_PASSES, cg_steps=DEFAULT_CG_STEPS, report=None, *, pairs=None, strength=1.0):
+def fit_block(X, maps, latent, folds, rounds=160, points=640000, seed=0, passes=DEFAULT_PASSES, cg_steps=DEFAULT_CG_STEPS, report=None, *, pairs=None, strength=1.0, phi="relu"):
     """A block fitted to the images X (rows of pixels). The sheet starts flat, along random directions, and settles for a round; then all folds are added. rounds: the search budget. points: locations of images per round, as far as there are; the creases are turned on a
     fifth of them, or on half of the images if there are few. The last round uses all images.
     report(round, block) is called after every round, and once before the folds are added (round 0).
     Optional pairs=(first,second) select the normal subspace once using paired_axes. strength=0 with pairs fixes PCA axes."""
-    B = Block(maps, latent, seed, passes, cg_steps); X = torch.as_tensor(X, device=dev, dtype=torch.float32); X = B.split(X); n = B.total = len(X); sample, turned = min(n, points // maps.locations), min(n // 2, points // 5 // maps.locations)
+    B = Block(maps, latent, seed, passes, cg_steps, phi=phi); X = torch.as_tensor(X, device=dev, dtype=torch.float32); X = B.split(X); n = B.total = len(X); sample, turned = min(n, points // maps.locations), min(n // 2, points // 5 // maps.locations)
     some = lambda: X if sample == n else X[torch.randperm(n, generator=B.g, device=dev)[:sample]]; pick = lambda x, T: (lambda i: (x[i], T[i]))(torch.randint(len(x), (turned,), generator=B.g, device=dev))
     x = some()
     start = torch.linalg.qr(torch.randn(maps.patch_dim, latent, generator=B.g, device=dev))[0]

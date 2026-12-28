@@ -3,7 +3,7 @@
     loglik(T)             log-density of the sheet coordinates of every image
     sample(n, g)          sheet coordinates of n new images
 
-and, if it is to help with noisy or incomplete images (foldnet.py, likeliest):
+and, if it is to help with noisy or incomplete images (bender.py, likeliest):
 
     score(T)              the gradient of the log-density
     curvature(T)          a positive approximation of minus its second derivative, as a function that applies it
