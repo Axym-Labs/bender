@@ -95,17 +95,22 @@ def network(X, shape, block, latent, folds, passes=None, encoder="project", patc
     return net
 
 
-def train(net, X, epochs, batch=256, lr=1e-3, report=None, *, priors="both"):
-    """Adam on reconstruction through all blocks plus local sheet priors. Set priors="none" for the historical loss."""
-    par = [p for B in net.blocks for p in B.parameters()]; opt = torch.optim.Adam(par, lr=lr); each = len(X) // batch; sch = torch.optim.lr_scheduler.OneCycleLR(opt, lr, total_steps=epochs * each, pct_start=0.05); sheets = lambda: [B.sheet() for B in net.blocks]
+def train(net, X, epochs, batch=256, lr=1e-3, report=None, *, priors="both", objective=None, extra_parameters=()):
+    """Adam on reconstruction through all blocks plus local sheet priors. Optional objective(net, batch, progress) returns a loss in per-image SSE units before sheet priors."""
+    par = [p for B in net.blocks for p in B.parameters()] + list(extra_parameters); opt = torch.optim.Adam(par, lr=lr); each = len(X) // batch; sch = torch.optim.lr_scheduler.OneCycleLR(opt, lr, total_steps=epochs * each, pct_start=0.05); sheets = lambda: [B.sheet() for B in net.blocks]
     rng = torch.Generator(device=X.device).manual_seed(torch.initial_seed())
     for ep in range(1, epochs + 1):
         with torch.no_grad():
             sheets()
             terms = sheet_priors(net, X, priors, rng)
-        for ix in torch.randperm(len(X), device=dev)[:each * batch].split(batch):
+        for step, ix in enumerate(torch.randperm(len(X), device=dev)[:each * batch].split(batch)):
             sheets()
-            loss = ((X[ix] - net.decode(net.encode(X[ix]))) ** 2).sum() / batch
+            x = X[ix]
+            if objective is None:
+                loss = (x - net.decode(net.encode(x))).square().sum() / batch
+            else:
+                progress = ((ep - 1) * each + step) / max(1, epochs * each - 1)
+                loss = objective(net, x, progress)
             for term in terms:
                 loss = loss + term.loss(batch, rng)
             opt.zero_grad(set_to_none=True)

@@ -65,15 +65,15 @@ class FoldNet:
         return self.config.latent * self.maps.locations
 
     # ---------------------------------------------------------------- fitting
-    def fit(self, X, report=None):
+    def fit(self, X, report=None, *, pairs=None, strength=1.0):
         """report(round, network) is called after every round"""
-        self.fit_block(X, report); self.fit_density(X); return self
+        self.fit_block(X, report, pairs=pairs, strength=strength); self.fit_density(X); return self
 
-    def fit_block(self, X, report=None):
+    def fit_block(self, X, report=None, *, pairs=None, strength=1.0):
         c = self.config
         def tell(r, B):
             self.block = B; report(r, self)
-        self.block = fit_block(X, self.maps, c.latent, c.folds, c.rounds, c.points, c.seed, c.passes, c.cg_steps, report and tell); return self
+        self.block = fit_block(X, self.maps, c.latent, c.folds, c.rounds, c.points, c.seed, c.passes, c.cg_steps, report and tell, pairs=pairs, strength=strength); return self
 
     def fit_density(self, X):
         c = self.config; self.density = (AutoregressiveMixture if c.density == "autoregressive" else Mixture)(self.encode(X), c.components, seed=c.seed); return self

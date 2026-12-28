@@ -12,6 +12,8 @@ Details: method_details.md in the internal repository.
 """
 import torch
 
+from paired import paired_axes
+
 dev = "cuda" if torch.cuda.is_available() else "cpu"
 f64 = torch.float64
 DEFAULT_CG_STEPS = 1
@@ -42,6 +44,8 @@ def descend(apply, r, steps, pre=lambda r: r, dot=None):
 
 
 class Block:
+    paired_normal = None
+
     def __init__(self, maps, latent, seed=0, passes=DEFAULT_PASSES, cg_steps=DEFAULT_CG_STEPS):
         """maps: Dense or Conv from maps.py; latent: M, sheet coordinates per location; passes, cg_steps: of the encoder"""
         self.passes, self.cg_steps = passes, cg_steps; self.maps, self.M, self.g = maps, latent, torch.Generator(device=dev).manual_seed(seed)
@@ -122,6 +126,13 @@ class Block:
     def chunks(self, *a):
         n = max(1, 10000 // self.maps.locations); return zip(*[q.split(n) for q in a])
 
+    def regression_normal(self, S, F):
+        """Keep the paired subspace, or use the least disturbed linear readings."""
+        if self.paired_normal is not None:
+            return self.paired_normal.double()
+        ridge = 1e-5 * S.trace() / len(S)
+        return torch.linalg.qr(torch.linalg.solve(S + ridge * eye(len(S)), F[1:].T))[0]
+
     def fit(self, X, T, ridge=1e-6):
         """The sheet for given sheet coordinates and creases: all points regressed on t and all hinges. The directions t is read from are those that follow the t of the same
         location along a straight line, least disturbed by everything else. Everything but this line is kept out of them."""
@@ -129,7 +140,8 @@ class Block:
         for x, t in self.chunks(X, T):
             Z, y = self.features(t), self.maps.rows(x); G, R = G + gram(Z, Z), R + gram(Z, y); a = torch.cat([torch.ones(len(y), 1, device=dev), self.maps.rows(t), y], 1); A = A + gram(a, a)
         W = torch.cholesky_solve(R, root(G, ridge)); F = torch.linalg.solve(A[:q, :q], A[:q, q:]); S = (A[q:, q:] - A[q:, :q] @ F) / A[0, 0]                      # F: the line; S: covariance of what it leaves
-        Q = torch.linalg.qr(torch.linalg.solve(S + 1e-5 * torch.trace(S) / C * eye(C), F[1:].T))[0]; W = W - W @ Q @ Q.T; own = 1 + self.maps.window // 2 * (M + self.folds); W[0] += F[0] @ Q @ Q.T; W[own:own + M] += F[1:] @ Q @ Q.T
+        Q = self.regression_normal(S, F)
+        W = W - W @ Q @ Q.T; own = 1 + self.maps.window // 2 * (M + self.folds); W[0] += F[0] @ Q @ Q.T; W[own:own + M] += F[1:] @ Q @ Q.T
         w = W[1:].reshape(self.maps.window, M + self.folds, C).float(); self.b, self.L, self.V = W[0].float(), w[:, :M], w[:, M:]
         self.normal, self.read, self.middle, self.line, self.rest = Q.float(), (Q @ torch.linalg.inv(F[1:] @ Q)).float(), F[0].float(), F[1:].float(), S.diagonal().float()
         t = T[:max(1000, 25000 // self.maps.locations)]; y, on = self.decode(t); self.left = float(((X[:len(t)] - y) ** 2).mean()); return self.measure(T)
@@ -180,13 +192,21 @@ class Block:
         return self
 
 
-def fit_block(X, maps, latent, folds, rounds=160, points=640000, seed=0, passes=DEFAULT_PASSES, cg_steps=DEFAULT_CG_STEPS, report=None):
+def fit_block(X, maps, latent, folds, rounds=160, points=640000, seed=0, passes=DEFAULT_PASSES, cg_steps=DEFAULT_CG_STEPS, report=None, *, pairs=None, strength=1.0):
     """A block fitted to the images X (rows of pixels). The sheet starts flat, along random directions, and settles for a round; then all folds are added. rounds: the search budget. points: locations of images per round, as far as there are; the creases are turned on a
     fifth of them, or on half of the images if there are few. The last round uses all images.
-    report(round, block) is called after every round, and once before the folds are added (round 0)."""
+    report(round, block) is called after every round, and once before the folds are added (round 0).
+    Optional pairs=(first,second) select the normal subspace once using paired_axes. strength=0 with pairs fixes PCA axes."""
     B = Block(maps, latent, seed, passes, cg_steps); X = torch.as_tensor(X, device=dev, dtype=torch.float32); X = B.split(X); n = B.total = len(X); sample, turned = min(n, points // maps.locations), min(n // 2, points // 5 // maps.locations)
     some = lambda: X if sample == n else X[torch.randperm(n, generator=B.g, device=dev)[:sample]]; pick = lambda x, T: (lambda i: (x[i], T[i]))(torch.randint(len(x), (turned,), generator=B.g, device=dev))
-    x = some(); B.fit(x, maps.mix(x, torch.linalg.qr(torch.randn(maps.patch_dim, latent, generator=B.g, device=dev))[0])); B.fit(x, B.encode(x))
+    x = some()
+    start = torch.linalg.qr(torch.randn(maps.patch_dim, latent, generator=B.g, device=dev))[0]
+    if pairs is not None:
+        a, b = pairs
+        B.paired_normal, _, _ = paired_axes(B.split(a), B.split(b), latent, strength)
+        start = B.paired_normal
+    B.fit(x, maps.mix(x, start))
+    B.fit(x, B.encode(x))
     if report:
         report(0, B)
     T = B.encode(x); B.add_folds(T, folds); B.fit(x, T)

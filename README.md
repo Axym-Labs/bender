@@ -58,6 +58,35 @@ while differentiating the priors. The reconstruction term still differentiates
 through every projection. There is no penalty requiring discarded residuals
 to be independent. Run `./run.sh baselines/test_priors.py` for focused checks.
 
+### Optional paired views
+
+Use two unlabeled views of each example to favor content shared across views.
+The data-specific callable `views(batch)` returns two tensors in the same units
+and shape as the input. See [paired.py](paired.py) for both fitting rules.
+
+```python
+from baselines.gradient import train
+from paired import PairedLoss
+
+# X is the fitting split, with one flattened image per row.
+forward_net.fit_block(X, pairs=views(X), strength=1.0)
+train(gradient_net, X, epochs=60, objective=PairedLoss(X, views, strength=0.16))
+```
+
+The forward fit chooses an orthonormal normal subspace once per block by
+balancing the variance explained by a linear decoder and agreement between
+standardized paired readings. For convolutions the two locations are sampled
+independently within each pair, so the cross moment uses pooled channels.
+The sheet shifts remain perpendicular to that subspace. Omit `pairs` for the
+usual fit. Giving pairs with zero strength fixes the subspace at pooled PCA.
+
+The gradient fit reconstructs the first view and scores the partner among
+the other views using the standardized latent coordinates. Its strength is
+relative to training image variance. These strengths refer to different
+objectives. Neither changes the code size or adds inference parameters.
+The four-stage comparison, controls and experimental soft paths live in
+`../foldnet-internal/01_exploration/artifacts/paired/`.
+
 Run the controls after every change to the method.
 
 ## Files
