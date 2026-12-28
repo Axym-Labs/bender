@@ -83,7 +83,7 @@ def patches(x, p):
 class TransformerAE(nn.Module):
     """Three pre-normalized transformer blocks per side, one code per patch."""
 
-    def __init__(self, size, channels, patch, d, w):
+    def __init__(self, size, channels, patch, d, w, activation="relu"):
         super().__init__()
         n = size // patch
         self.shape = (channels, size, patch, n)
@@ -100,7 +100,7 @@ class TransformerAE(nn.Module):
                         4,
                         dim_feedforward=2 * w,
                         dropout=0.0,
-                        activation="gelu",
+                        activation=activation,
                         batch_first=True,
                         norm_first=True,
                     )
@@ -130,14 +130,14 @@ class TransformerAE(nn.Module):
         return z, self.decode(z[:count])
 
 
-def model(name, kind):
+def model(name, kind, activation="relu"):
     size, c, p, d, hidden, w = {
         "mnist": (28, 1, 7, (24, 12, 4), 256, 40),
         "cifar100": (32, 3, 8, (96, 48, 16), 512, 88),
         "tiny": (64, 3, 16, (192, 64, 16), 512, 128),
     }[name]
     if kind == "ae":
-        return TransformerAE(size, c, p, d[-1], w)
+        return TransformerAE(size, c, p, d[-1], w, activation)
     return TokenBENDER(size, c, p, d, hidden)
 
 
@@ -213,7 +213,7 @@ def main(a):
     a.out.parent.mkdir(parents=True, exist_ok=True)
     torch.manual_seed(12)
     x, v, y, t = load(a.data)
-    net = model(a.data, a.model).cuda()
+    net = model(a.data, a.model, "gelu" if a.legacy_gelu else "relu").cuda()
     if a.model == "token":
         net.initialize(x[:4096])
     train(net, x, a.epochs)
@@ -253,6 +253,7 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("data", choices=["mnist", "cifar100", "tiny"])
     p.add_argument("model", choices=["token", "ae"])
+    p.add_argument("--legacy-gelu", action="store_true")
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--epochs", type=int, default=20)
     p.add_argument("--updates", type=int, default=5000)

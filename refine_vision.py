@@ -145,6 +145,7 @@ if __name__ == "__main__":
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--epochs", type=int, default=10)
     parser.add_argument("--batch", type=int, default=256)
+    parser.add_argument("--legacy-gelu", action="store_true")
     parser.add_argument("--alex", action="store_true")
     args = parser.parse_args()
     file = args.out.with_suffix(".pt")
@@ -152,10 +153,23 @@ if __name__ == "__main__":
         parser.error("Choose a separate output stem for the refined decoder.")
     state = torch.load(args.checkpoint, weights_only=True, map_location="cpu")
     enc, dec = channels(Encoder(64)), channels(Decoder(64))
+    if args.legacy_gelu or state.get("activation", "gelu") == "gelu":
+        from baselines.comparison import legacy_gelu
+
+        legacy_gelu(enc)
+        legacy_gelu(dec)
     enc.load_state_dict(state["enc"])
     dec.load_state_dict(state["dec"])
     refine(load("tiny")[0], enc, dec, args)
     file.parent.mkdir(parents=True, exist_ok=True)
     torch.save(
-        {"enc": enc.state_dict(), "dec": dec.state_dict(), "alex": args.alex}, file
+        {
+            "enc": enc.state_dict(),
+            "dec": dec.state_dict(),
+            "activation": "gelu"
+            if args.legacy_gelu
+            else state.get("activation", "gelu"),
+            "alex": args.alex,
+        },
+        file,
     )

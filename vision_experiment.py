@@ -65,9 +65,11 @@ def channels(m):
     return m.to("cuda", memory_format=torch.channels_last)
 
 
-def train(a, x, enc, dec):
+def train(a, x, enc, dec, *, correction=None):
     x = x.contiguous(memory_format=torch.channels_last).bfloat16()
     head = channels(comparison.Heads(enc))
+    if getattr(a, "legacy_gelu", False):
+        comparison.legacy_gelu(head)
     critic = channels(comparison.Disc(x.size(-1)))
     lr = torch.tensor(a.lr * 0.05, device="cuda")
     dlr = torch.tensor(0.0004 * 0.05, device="cuda")
@@ -92,7 +94,10 @@ def train(a, x, enc, dec):
         u = translate(randomview(q))
         v = jitter(crop(q, 0.38))
         with torch.autocast("cuda", dtype=torch.bfloat16):
-            z, _ = enc(torch.cat([u, v]).contiguous(memory_format=torch.channels_last))
+            images = torch.cat([u, v]).contiguous(memory_format=torch.channels_last)
+            z, _ = enc(images)
+            if correction is not None:
+                z = correction(dec, z, images)
             p = head(z[:, : enc.global_dim])
             pred = dec(z[:n])
             dopt.zero_grad(set_to_none=True)
@@ -151,13 +156,23 @@ def train(a, x, enc, dec):
             raise ValueError("Nonfinite loss")
         if ep == a.epochs or ep % 10 == 0:
             torch.save(
-                {"enc": enc.state_dict(), "dec": dec.state_dict(), "epochs": ep},
+                {
+                    "enc": enc.state_dict(),
+                    "dec": dec.state_dict(),
+                    "epochs": ep,
+                    "arch": getattr(a, "arch", "vit"),
+                    "condition_only": getattr(a, "condition_only", False),
+                    "correction": correction is not None,
+                    "activation": "gelu"
+                    if getattr(a, "legacy_gelu", False)
+                    else "relu",
+                },
                 a.out.with_suffix(".pt"),
             )
 
 
 @torch.no_grad()
-def score(a, enc, dec, x, v, y, t):
+def score(a, enc, dec, x, v, y, t, *, correction=None):
     from pytorch_fid.inception import InceptionV3
 
     inc = channels(InceptionV3([3]).eval())
@@ -171,7 +186,9 @@ def score(a, enc, dec, x, v, y, t):
         )
 
     def encode(b):
-        return enc(b.float() * 4 - 2)[0]
+        u = b.float() * 4 - 2
+        z = enc(u)[0]
+        return z if correction is None else correction(dec, z, u)
 
     def decode(z):
         return ((dec(z) + 2) / 4).clamp(0, 1)
@@ -213,6 +230,7 @@ if __name__ == "__main__":
     p.add_argument("--lr", type=float)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--updates", type=int, default=20000)
+    p.add_argument("--legacy-gelu", action="store_true")
     p.add_argument("--score", action="store_true")
     p.add_argument("--test", action="store_true")
     a = p.parse_args()
@@ -229,8 +247,16 @@ if __name__ == "__main__":
         state = torch.load(
             a.out.with_suffix(".pt"), map_location="cpu", weights_only=True
         )
+        if state.get("correction"):
+            raise ValueError("Use evidence_experiment.py to evaluate a corrected model")
+        if a.legacy_gelu or state.get("activation", "gelu") == "gelu":
+            comparison.legacy_gelu(enc)
+            comparison.legacy_gelu(dec)
         enc.load_state_dict(state["enc"])
         dec.load_state_dict(state["dec"])
         score(a, enc.eval(), dec.eval(), x, v, y, t)
     else:
+        if a.legacy_gelu:
+            comparison.legacy_gelu(enc)
+            comparison.legacy_gelu(dec)
         train(a, x, enc, dec)

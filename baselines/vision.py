@@ -9,7 +9,7 @@ def conv(a, b, stride=1, kernel=3):
     return nn.Sequential(
         nn.Conv2d(a, b, kernel, stride, kernel // 2, bias=False),
         nn.BatchNorm2d(b),
-        nn.GELU(),
+        nn.ReLU(),
     )
 
 
@@ -18,11 +18,12 @@ class Block(nn.Module):
 
     def __init__(self, d):
         super().__init__()
+        self.condition_only = False
         self.norm = nn.LayerNorm(d)
         self.qkv = nn.Linear(d, 3 * d)
         self.proj = nn.Linear(d, d)
         self.ffn = nn.Sequential(
-            nn.LayerNorm(d), nn.Linear(d, 4 * d), nn.GELU(), nn.Linear(4 * d, d)
+            nn.LayerNorm(d), nn.Linear(d, 4 * d), nn.ReLU(), nn.Linear(4 * d, d)
         )
 
     def forward(self, x):
@@ -31,8 +32,9 @@ class Block(nn.Module):
             self.qkv(self.norm(x)).view(n, t, 3, d // 64, 64).permute(2, 0, 3, 1, 4)
         )
         h = F.scaled_dot_product_attention(q, k, v)
-        x = x + self.proj(h.transpose(1, 2).reshape(n, t, d))
-        return x + self.ffn(x)
+        conditioned = x + self.proj(h.transpose(1, 2).reshape(n, t, d))
+        # Same attention, normalization and hidden width. Only the direct shift changes.
+        return (x if self.condition_only else conditioned) + self.ffn(conditioned)
 
 
 class Stage(nn.Module):

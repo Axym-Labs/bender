@@ -1,26 +1,26 @@
 """Residual CNN reference and shared comparison heads."""
 
 import torch
-import torch.nn.functional as F
 from torch import nn
 
 
 def conv(a, b, k=3, s=1):
     return nn.Sequential(
-        nn.Conv2d(a, b, k, s, (k - 1) // 2, bias=False), nn.BatchNorm2d(b), nn.GELU()
+        nn.Conv2d(a, b, k, s, (k - 1) // 2, bias=False), nn.BatchNorm2d(b), nn.ReLU()
     )
 
 
 class Res(nn.Module):
     def __init__(self, c):
         super().__init__()
+        self.activation = nn.ReLU()
         self.fn = nn.Sequential(
             conv(c, c), nn.Conv2d(c, c, 3, padding=1, bias=False), nn.BatchNorm2d(c)
         )
         nn.init.constant_(self.fn[-1].weight, 0.5)
 
     def forward(self, x):
-        return F.gelu(x + self.fn(x))
+        return self.activation(x + self.fn(x))
 
 
 class Encoder(nn.Module):
@@ -65,7 +65,7 @@ class Decoder(nn.Module):
         self.h = 4 * w
         self.project = nn.Linear(self.d, self.h * 16)
         self.start = conv(spatial, self.h, 1)
-        layers = [nn.BatchNorm2d(self.h), nn.GELU(), Res(self.h)]
+        layers = [nn.BatchNorm2d(self.h), nn.ReLU(), Res(self.h)]
         if deep:
             layers += [Res(self.h)]
         c = self.h
@@ -109,10 +109,20 @@ class Heads(nn.Module):
         self.global_head = nn.Sequential(
             nn.Linear(enc.global_dim, 512, bias=False),
             nn.BatchNorm1d(512),
-            nn.GELU(),
+            nn.ReLU(),
             nn.Linear(512, 128),
             nn.BatchNorm1d(128, affine=False),
         )
 
     def forward(self, z):
         return self.global_head(z).float()
+
+
+def legacy_gelu(module):
+    """Only for reproducing the pre-ReLU papers and their checkpoints."""
+    for name, child in module.named_children():
+        if isinstance(child, nn.ReLU):
+            setattr(module, name, nn.GELU())
+        else:
+            legacy_gelu(child)
+    return module

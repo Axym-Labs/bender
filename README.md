@@ -72,6 +72,36 @@ Distances in those two feature spaces have different units. MNIST also
 uses a Gaussian mixture for the latent modes. Set `--updates 0` to skip
 the flow. The encoder and decoder stay fixed during all evaluations.
 
+## Experimental source bends
+
+[Derivation and scope](SOURCE_BENDS.md). To drop the invertibility
+constraint on the compact gradient model, use
+
+```bash
+./run.sh experiment.py cifar100 gradient --free --epochs 10 --out outputs/free
+./run.sh evaluate.py cifar100 outputs/free.pt --updates 5000 --out outputs/free-val
+```
+
+Add `--local-steps 2` for a second correction within each block or
+`--joint-steps 1` for an extra correction through the entire generator.
+Evaluation reads the solver settings from the checkpoint.
+
+The larger models use the same architectures as the vision references
+below for the learned proposal and generator. A differentiable likelihood
+step corrects the proposal before classification, reconstruction and
+density fitting. Each command trains for 30 epochs and evaluates on
+CIFAR-100 validation with 5,000 flow updates.
+
+```bash
+./run.sh evidence_experiment.py cnn --out outputs/source-cnn
+./run.sh evidence_experiment.py vit --out outputs/source-vit
+./run.sh evidence_experiment.py vit --condition-only --out outputs/condition
+```
+
+Add `--score` to reuse a checkpoint. Include the same attention flag
+used for training. The diagnostic JSON compares the learned proposal
+and corrected code inside that checkpoint.
+
 ## Single blocks and synthetic controls
 
 ```
@@ -189,6 +219,10 @@ The bend `x + V phi(N x - c)` has inverse `x - V phi(N x - c)` whenever
 differentiable profiles. The experiments use ReLU.
 
 ## Token BENDER
+
+The token and vision autoencoder references now use ReLU. For the
+original GELU training recipes add `--legacy-gelu` when training a
+reference. Vision scoring recognizes earlier untagged GELU checkpoints.
 
 [Token BENDER](token_bender.py) models a shared latent as a grid of
 token coordinates. A patch can borrow information from a source patch
