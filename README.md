@@ -203,6 +203,38 @@ Use `ae` in place of `token` for the transformer autoencoder, or
 `cifar100` and `tiny` for the color datasets. These 20-epoch pilot runs use
 validation data. The Tiny ImageNet release goes under `tiny-imagenet-200/`.
 
+## Vision autoencoder benchmarks
+
+For a stronger reference, the [hierarchical transformer](baselines/vision.py)
+uses overlapping convolutions, learned position embeddings and two
+self-attention stages at 8×8 and 4×4 in each direction. It is a hybrid.
+The [convolutional reference](baselines/comparison.py) uses residual blocks.
+Both store 224 pooled and 32 spatial values. L1 trains the reconstruction,
+a temporary head learns to match paired views of the pooled representation,
+and an image discriminator supplies an adversarial loss on reconstructions.
+Neither auxiliary head is needed at evaluation.
+
+The design draws on [early convolutions](https://arxiv.org/abs/2106.14881),
+[multiscale transformer generation](https://arxiv.org/abs/2102.07074),
+[Pixio](https://arxiv.org/abs/2512.15715) and
+[WithinVAE](https://arxiv.org/abs/2610.36593).
+These experiments compare systems with a common bottleneck. They do
+not isolate the effect of replacing convolutions with attention.
+
+```bash
+./run.sh vision_experiment.py cifar100 vit --out outputs/cifar-vit
+./run.sh vision_experiment.py cifar100 vit --out outputs/cifar-vit --score --test
+```
+
+Use `cnn` instead of `vit` for the convolutional reference. Substitute
+`tiny` for `cifar100` to train at 64×64 for 50 epochs. The Tiny ImageNet
+loader expects the original `train/`, `val/` and `wnids.txt` under
+`$BENDER_DATA/tiny-imagenet-200/`. It reserves part of the training data
+for model selection and uses the official validation set as the final test.
+Omit `--test` for the internal validation split. The PNG shows ten inputs,
+their reconstructions and sixty unconditional draws. Sample FID uses all
+draws, with a separate flow fitted to the frozen codes.
+
 ## Files
 
 | File | Content |
