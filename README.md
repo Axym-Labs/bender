@@ -3,8 +3,7 @@
 Networks constructed forward to unfold data. The assumption is that data comes from a low-dimensional
 latent space with a simple density, carried into the ambient space by a series of invertible folds
 `x + relu(n·x - c) v`, with noise added. A block is a folded sheet, found from the data by regressions. An
-image is encoded as the nearest position on the sheet (its sheet coordinates) and decoded from it; without folds this is PCA. Nothing
-is trained by gradients.
+image is encoded as the nearest position on the sheet (its sheet coordinates) and decoded from it; without folds this is PCA. The forward fit uses no gradients. A separate baseline trains the same sheets by backpropagation.
 
 Requirements, progress and a description of the method (`artifacts/method_details.md`) are in
 `../foldnet-internal/01_exploration/`; earlier code is in `../foldnet-internal/archive/`.
@@ -31,8 +30,33 @@ Data is read from `~/main/data` (MNIST, CIFAR-100).
 The projection encoder starts with a linear reading and makes one correction with one
 conjugate-gradient step. This costs four directional passes per block. The earlier
 six-pass schedule is available with `--passes 6 --cg_steps 2`. Saved FoldNet configurations
-retain their original schedule. The separate learned encoder in `baselines/gradient.py`
-counts learned updates with its own `--passes` argument.
+retain their original schedule. The gradient baseline now uses the same projection by default. Each next block receives
+the corrected sheet coordinates. The `--encoder back` and `--encoder stack` controls
+count learned updates with `--passes`. Use `--encoder back --priors none` for the
+previous standalone gradient training setup.
+
+### Gradient sheet priors
+
+The gradient objective adds the following terms to the end-to-end reconstruction
+error. Choose `--priors both` (default), `offset`, `bend` or `none`.
+
+* As in the forward crease turn, each crease gets one observation of pull toward
+  the center of the sheet coordinates. Its signed distance uses the local sheet
+  metric, so rescaling the hinge cannot eliminate the cost.
+* For stacked sheets, penalize the sensitivity of the departure from the best
+  local affine map to noise propagated from earlier generative stages. This
+  mirrors the intermediate-block penalty in the forward stacking experiments.
+  The innermost block has no earlier stage. A one-block fit therefore uses
+  only the offset prior.
+
+Calibration on training positions is refreshed once per epoch. Perturbations
+sample entire centered coordinate maps. The loss scales their covariance by the
+unexplained fraction from the provisional unpenalized regression. Each local
+cost is expressed as a fraction of that layer's input variation and converted
+to the units of pixel error. The reference fits and positions are held fixed
+while differentiating the priors. The reconstruction term still differentiates
+through every projection. There is no penalty requiring discarded residuals
+to be independent. Run `./run.sh baselines/test_priors.py` for focused checks.
 
 Run the controls after every change to the method.
 
