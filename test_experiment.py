@@ -14,6 +14,11 @@ from experiment import accuracy, initialize, layout, model
 
 class Pipeline(unittest.TestCase):
     def setUp(self):
+        # Inverse identities use full float32 convolution precision.
+        self.addCleanup(
+            setattr, torch.backends.cudnn, "allow_tf32", torch.backends.cudnn.allow_tf32
+        )
+        torch.backends.cudnn.allow_tf32 = False
         torch.manual_seed(3)
         self.x = torch.randn(256, 64, device=dev)
         self.layout = [(Conv(8, 1, 2), 3, 5), (Conv(4, 3, 2), 4, 7), (Dense(16), 6, 9)]

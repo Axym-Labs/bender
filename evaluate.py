@@ -137,6 +137,9 @@ def evaluate(a):
         "updates": a.updates,
         "knn": accuracy(z, q, y, t),
         "error": float((r - v).square().sum() / (v - v.mean(0)).square().sum()),
+        "clipped_error": float(
+            (r.clamp(0, 1) - v).square().sum() / (v - v.mean(0)).square().sum()
+        ),
     }
     s["reencode"] = float((apply(net.encode, r) - q).norm() / q.norm())
     pics = {"input": v[:32], "reconstruction": r[:32]}

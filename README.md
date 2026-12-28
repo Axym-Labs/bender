@@ -59,9 +59,12 @@ at weight 0.02. Use `--l1` or `--weight` on the training command for the
 loss comparisons. Training reports validation scores. Evaluation defaults
 to validation and writes JSON plus a tensor file of example images.
 
+Run `./run.sh linear_controls.py --test --out outputs/controls.json` for
+a global PCA reference and the initial gradient stacks on both datasets.
 The 8-NN readout uses cosine distance after training-set whitening. The
 relative error is squared pixel error divided by total centered pixel
-variation. Sampling fits a separate unconditional flow on the frozen
+variation. Evaluation also reports the error after clipping reconstructed
+pixels to [0, 1] for comparisons with bounded image decoders. Sampling fits a separate unconditional flow on the frozen
 codes. For CIFAR-100, the evaluation uses the 2,048 Inception features of
 `pytorch-fid`. The first run downloads its weights. MNIST uses the
 penultimate activations of a digit classifier trained only for evaluation.
