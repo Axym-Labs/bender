@@ -235,6 +235,24 @@ Omit `--test` for the internal validation split. The PNG shows ten inputs,
 their reconstructions and sixty unconditional draws. Sample FID uses all
 draws, with a separate flow fitted to the frozen codes.
 
+### Optional decoder refinement
+
+Freeze the Tiny ImageNet hybrid encoder, cache the codes of training images
+and their reflections, and train only the decoder with a new critic for ten
+epochs. Use the same frozen codes for evaluation. This is a separate
+experiment from the common training recipe.
+
+```bash
+./run.sh refine_vision.py outputs/tiny-vit.pt --out outputs/tiny-refined
+./run.sh vision_experiment.py tiny vit --score --test --out outputs/tiny-refined
+```
+
+Adding `--alex` to the first command uses cosine distances between
+corresponding features from five convolutional layers of an ImageNet-trained
+AlexNet. Torchvision downloads its standard weights if needed. This option
+introduces external supervision into decoder fitting. Use a distinct output
+stem and report it separately from the models trained from scratch.
+
 ## Files
 
 | File | Content |
