@@ -14,6 +14,8 @@ import torch
 
 dev = "cuda" if torch.cuda.is_available() else "cpu"
 f64 = torch.float64
+DEFAULT_CG_STEPS = 1
+DEFAULT_PASSES = 2 + 2 * DEFAULT_CG_STEPS  # one correction of the initial coordinates
 eye = lambda n: torch.eye(n, dtype=f64, device=dev)
 
 
@@ -40,7 +42,7 @@ def descend(apply, r, steps, pre=lambda r: r, dot=None):
 
 
 class Block:
-    def __init__(self, maps, latent, seed=0, passes=6, cg_steps=2):
+    def __init__(self, maps, latent, seed=0, passes=DEFAULT_PASSES, cg_steps=DEFAULT_CG_STEPS):
         """maps: Dense or Conv from maps.py; latent: M, sheet coordinates per location; passes, cg_steps: of the encoder"""
         self.passes, self.cg_steps = passes, cg_steps; self.maps, self.M, self.g = maps, latent, torch.Generator(device=dev).manual_seed(seed)
         self.N, self.c, self.V = torch.zeros(maps.window, latent, 0, device=dev), torch.zeros(0, device=dev), torch.zeros(maps.window, 0, maps.patch_dim, device=dev)
@@ -178,7 +180,7 @@ class Block:
         return self
 
 
-def fit_block(X, maps, latent, folds, rounds=160, points=640000, seed=0, passes=6, cg_steps=2, report=None):
+def fit_block(X, maps, latent, folds, rounds=160, points=640000, seed=0, passes=DEFAULT_PASSES, cg_steps=DEFAULT_CG_STEPS, report=None):
     """A block fitted to the images X (rows of pixels). The sheet starts flat, along random directions, and settles for a round; then all folds are added. rounds: the search budget. points: locations of images per round, as far as there are; the creases are turned on a
     fifth of them, or on half of the images if there are few. The last round uses all images.
     report(round, block) is called after every round, and once before the folds are added (round 0)."""

@@ -13,7 +13,7 @@ from dataclasses import asdict, dataclass
 
 import torch
 
-from blocks import Block, Conv, Dense, descend, dev, fit_block
+from blocks import DEFAULT_CG_STEPS, DEFAULT_PASSES, Block, Conv, Dense, descend, dev, fit_block
 from densities import AutoregressiveMixture, Mixture
 
 
@@ -26,8 +26,8 @@ class Config:
     kernel: int = 3
     latent: int = 50                    # sheet coordinates per location (dense: in all)
     folds: int = 2000
-    passes: int = 6                     # through the block, in the encoder; a multiple of 2 + 2 cg_steps
-    cg_steps: int = 2
+    passes: int = DEFAULT_PASSES        # through the block, in the encoder; a multiple of 2 + 2 cg_steps
+    cg_steps: int = DEFAULT_CG_STEPS
     rounds: int = 160                   # of the fit: the search budget
     points: int = 640000                # locations of images per round, as far as there are
     density: str = "mixture"            # of the sheet coordinates, whichever block made them: mixture (over all of them) or autoregressive (location by location, for sheet coordinates with locations)

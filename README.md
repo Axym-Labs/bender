@@ -28,6 +28,12 @@ Data is read from `~/main/data` (MNIST, CIFAR-100).
 ./run.sh baselines/gradient.py --data cifar100 --block conv --latent 4 --folds 500 --epochs 90
 ```
 
+The projection encoder starts with a linear reading and makes one correction with one
+conjugate-gradient step. This costs four directional passes per block. The earlier
+six-pass schedule is available with `--passes 6 --cg_steps 2`. Saved FoldNet configurations
+retain their original schedule. The separate learned encoder in `baselines/gradient.py`
+counts learned updates with its own `--passes` argument.
+
 Run the controls after every change to the method.
 
 ## Files
