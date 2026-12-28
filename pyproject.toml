@@ -11,3 +11,7 @@ analysis = [
     "scikit-learn>=1.9.1",
     "umap-learn>=0.6.1",
 ]
+vision = [
+    "pillow>=13.0.0",
+    "pytorch-fid==0.3.0",
+]

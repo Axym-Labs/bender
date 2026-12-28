@@ -2,7 +2,7 @@
 
 import torch
 
-from paired import paired_axes
+from training.paired import paired_axes
 
 from .block import Block, gram, root
 from .maps import Dense

@@ -13,5 +13,8 @@ The step is the same for every density; only these three depend on it.
 
 Mixture takes any sheet coordinates, a feature map as one vector; with one Gaussian it is a Gaussian with full covariance. AutoregressiveMixture needs sheet coordinates with locations.
 """
+
 from .autoregressive import AutoregressiveMixture
 from .mixture import Mixture
+
+__all__ = ["AutoregressiveMixture", "Mixture"]
