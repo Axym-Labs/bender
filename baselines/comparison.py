@@ -104,7 +104,7 @@ class Disc(nn.Module):
 
 
 class Heads(nn.Module):
-    def __init__(self, enc):
+    def __init__(self, enc, *, pooled_only=False):
         super().__init__()
         self.global_head = nn.Sequential(
             nn.Linear(enc.global_dim, 512, bias=False),
@@ -114,8 +114,18 @@ class Heads(nn.Module):
             nn.BatchNorm1d(128, affine=False),
         )
 
+        self.pooled_only = pooled_only
+        if not pooled_only:
+            # Preserve the pooled control's initial predictions and RNG stream.
+            with torch.random.fork_rng(devices=[]):
+                full = nn.Linear(256, 512, bias=False)
+            with torch.no_grad():
+                full.weight.zero_()
+                full.weight[:, : enc.global_dim].copy_(self.global_head[0].weight)
+            self.global_head[0] = full
+
     def forward(self, z):
-        return self.global_head(z).float()
+        return self.global_head(z[:, : self.global_head[0].in_features]).float()
 
 
 def legacy_gelu(module):

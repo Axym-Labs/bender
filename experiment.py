@@ -117,9 +117,18 @@ def views(flat):
 
 
 class Objective(PairedLoss):
-    def __init__(self, x, weight, l1):
+    def __init__(self, x, weight, l1, bf16=False):
         super().__init__(x, views, weight, whiten=True)
         self.l1 = l1
+        self.bf16 = bf16
+
+    def project(self, net, x, n, progress):
+        if not self.bf16:
+            return super().project(net, x, n, progress)
+        # Keep the optional contrastive whitening and all prior statistics in FP32 or above.
+        with torch.autocast("cuda", dtype=torch.bfloat16):
+            z, y = super().project(net, x, n, progress)
+        return z.float(), y.float()
 
     def reconstruction(self, a, y, progress):
         if self.l1:
@@ -198,14 +207,36 @@ def main():
         action="store_true",
         help="Unconstrained source bends, gradient fit only",
     )
-    parser.add_argument("--local-steps", type=int, choices=[1, 2], default=1)
+    parser.add_argument(
+        "--local-steps",
+        type=int,
+        choices=[0, 1, 2],
+        default=None,
+        help="Free model defaults to a learned feedforward read. Use 1 or 2 for the old solver.",
+    )
     parser.add_argument("--joint-steps", type=int, choices=[0, 1], default=0)
+    parser.add_argument(
+        "--bf16",
+        action="store_true",
+        help="BF16 autocast on the feedforward encoder and decoder",
+    )
+    parser.add_argument(
+        "--tied",
+        action="store_true",
+        help="Estimate the bend contribution with C = -RV",
+    )
     parser.add_argument("--train-seed", type=int, default=123)
     args = parser.parse_args()
     if args.fit != "gradient" and (args.free or args.train_seed != 123):
         parser.error("--free and --train-seed require gradient fitting")
-    if not args.free and (args.local_steps != 1 or args.joint_steps):
+    if not args.free and (args.local_steps is not None or args.joint_steps):
         parser.error("Use --free to change the source bend solver")
+    if args.local_steps is None:
+        args.local_steps = 0 if args.free else 1
+    if args.tied and (not args.free or args.local_steps):
+        parser.error("--tied requires a feedforward --free read")
+    if args.bf16 and (not args.free or args.local_steps or args.joint_steps):
+        parser.error("--bf16 is for the solver-free --free model")
     if args.fit != "gradient" and (args.wide or args.l1 or args.epochs):
         parser.error(
             "Use the compact layout and the local regression loss for construction."
@@ -240,11 +271,19 @@ def main():
         net.blocks = initialize(x, layers)
         if args.free:
             net = SourceNet.from_initial(
-                net.config, net.blocks, args.local_steps, args.joint_steps
+                net.config,
+                net.blocks,
+                args.local_steps,
+                args.joint_steps,
+                tied=args.tied,
             )
         torch.manual_seed(args.train_seed)
         train(
-            net, x, epochs, objective=Objective(x, args.weight, args.l1), report=report
+            net,
+            x,
+            epochs,
+            objective=Objective(x, args.weight, args.l1, args.bf16),
+            report=report,
         )
     else:
         epochs = 0

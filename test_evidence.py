@@ -167,3 +167,102 @@ class Decoder(nn.Module):
 
     def forward(self, z):
         return self.net.decode(z)
+
+
+class Feedforward(unittest.TestCase):
+    def test_head(self):
+        from types import SimpleNamespace
+
+        cfg = SimpleNamespace(global_dim=224)
+        torch.manual_seed(181)
+        pooled = comparison.Heads(cfg, pooled_only=True)
+        a = torch.random.get_rng_state()
+        torch.manual_seed(181)
+        full = comparison.Heads(cfg)
+        torch.testing.assert_close(a, torch.random.get_rng_state())
+        z = torch.randn(32, 256, requires_grad=True)
+        torch.testing.assert_close(pooled(z), full(z))
+        target = torch.randn(32, 128)
+        (full(z) * target).mean().backward()
+        self.assertGreater(float(full.global_head[0].weight.grad[:, 224:].norm()), 0)
+        torch.optim.SGD(full.parameters(), lr=0.01).step()
+        grad = torch.autograd.grad((full(z) * target).mean(), z)[0]
+        self.assertGreater(float(grad[:, 224:].norm()), 0)
+        grad = torch.autograd.grad((pooled(z) * target).mean(), z)[0]
+        self.assertEqual(float(grad[:, 224:].norm()), 0)
+
+    def test_readout(self):
+        from unittest.mock import patch
+
+        from baselines.gradient import Learned
+        from bender import Config
+        from blocks import Dense, dev
+        from blocks.source import Readout, SourceNet
+
+        x = torch.randn(32, 16, device=dev)
+        cfg = Config(1, 4, latent=5)
+        m = Dense(16)
+        b = Learned(m, 5, "project").start(x, 7, 0)
+        net = SourceNet.from_initial(cfg, [b], 0)
+        self.assertIsInstance(net.block, Readout)
+        torch.testing.assert_close(net.encode(x), x @ b.read)
+        net.block.C.normal_(0, 0.1)
+        net.block.parameters()
+        with (
+            patch.object(net.block, "decode", side_effect=AssertionError),
+            patch("torch.linalg.solve_ex", side_effect=AssertionError),
+        ):
+            z = net.encode(x)
+        z.square().mean().backward()
+        for name in ["N", "c", "read", "C"]:
+            self.assertGreater(float(getattr(net.block, name).grad.norm()), 0.0)
+        loaded = SourceNet.restore(cfg, [(m, 5, 7)], net.checkpoint())
+        torch.testing.assert_close(z, loaded.encode(x))
+
+    def test_source_regression_only_updates_encoder(self):
+        from vision_experiment import source_regression
+
+        class Recognizer(nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.norm = nn.BatchNorm1d(5)
+                self.mapping = nn.Linear(5, 3)
+
+            def forward(self, x):
+                return self.mapping(self.norm(x)), None
+
+        enc = Recognizer()
+        generated = torch.randn(11, 5, requires_grad=True)
+        source = torch.randn(11, 3, requires_grad=True)
+        source_regression(enc, generated, source).backward()
+        self.assertIsNone(generated.grad)
+        self.assertIsNone(source.grad)
+        self.assertGreater(float(enc.mapping.weight.grad.norm()), 0.0)
+        self.assertTrue(enc.norm.track_running_stats)
+        self.assertEqual(int(enc.norm.num_batches_tracked), 0)
+
+    def test_tied_readout(self):
+        from baselines.gradient import Learned
+        from bender import Config
+        from blocks import Dense, dev
+        from blocks.source import SourceNet
+
+        x = torch.randn(32, 16, device=dev)
+        cfg = Config(1, 4, latent=5)
+        m = Dense(16)
+        b = Learned(m, 5, "project").start(x, 7, 0)
+        net = SourceNet.from_initial(cfg, [b], tied=True)
+        layer = net.block
+        layer.V.normal_(0, 0.1)
+        layer.parameters()
+        layer.sheet()
+        r = (x - layer.b) @ layer.read
+        h = layer.activations(r)[0]
+        expected = r - h @ layer.V[0] @ layer.read
+        actual = net.encode(x)
+        torch.testing.assert_close(actual, expected)
+        actual.square().mean().backward()
+        self.assertGreater(float(layer.V.grad.norm()), 0.0)
+        loaded = SourceNet.restore(cfg, [(m, 5, 7)], net.checkpoint())
+        self.assertNotIn("C", net.checkpoint()["source_blocks"][0])
+        torch.testing.assert_close(loaded.encode(x), actual)

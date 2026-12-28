@@ -1,4 +1,4 @@
-"""Gradient-fitted source bends. Amortized initial coordinates followed by a decoder-derived likelihood step."""
+"""Gradient-fitted source bends. Feedforward estimates with an optional decoder-derived likelihood step."""
 
 import argparse
 import copy
@@ -46,11 +46,14 @@ def calibrate(module, data):
 
 
 @torch.no_grad()
-def clean_moments(enc, dec, x):
+def clean_moments(enc, dec, x, *, solver=True):
     """Estimate the two decoder input distributions, then use one shared decoder."""
     images = 4 * x[:4096] - 2
     calibrate(enc, images)
     z = apply(lambda u: enc(u)[0], images)
+    if not solver:
+        calibrate(dec, z)
+        return
     pre = calibrate(copy.deepcopy(dec), z)
     updated = torch.cat(
         [
@@ -92,6 +95,7 @@ def diagnostics(enc, dec, x, v, y, t):
 
 
 def run(a):
+    correction = correct if a.solver else None
     x, v, y, t = datasets("cifar100", a.test)
     torch.manual_seed(a.seed)
     enc, dec = map(channels, networks(a.arch, a.condition_only))
@@ -106,22 +110,25 @@ def run(a):
         if (
             state.get("arch") != a.arch
             or state.get("condition_only", False) != a.condition_only
-            or not state.get("correction")
+            or state.get("correction") != a.solver
         ):
             raise ValueError(
                 "Specify the same model and attention settings used to train this checkpoint"
             )
+        a.pooled_only = state.get("pooled_only", True)
+        a.epochs = state["epochs"]
+        a.source_regression = state.get("source_regression", False)
         enc.load_state_dict(state["enc"])
         dec.load_state_dict(state["dec"])
     else:
-        train(a, x, enc, dec, correction=correct)
+        train(a, x, enc, dec, correction=correction)
     print("seconds", time.monotonic() - start, flush=True)
     enc.eval()
     dec.eval()
     if a.clean_moments:
-        clean_moments(enc, dec, x)
+        clean_moments(enc, dec, x, solver=a.solver)
         a.out = a.out.with_name(a.out.name + "-clean")
-    d = diagnostics(enc, dec, x, v, y, t)
+    d = diagnostics(enc, dec, x, v, y, t) if a.solver else {}
     print(d, flush=True)
     tag = str(a.out) + ("-test" if a.test else "-validation")
     Path(tag + "-diagnostics.json").write_text(
@@ -130,7 +137,7 @@ def run(a):
         )
         + "\n"
     )
-    score(a, enc, dec, x, v, y, t, correction=correct)
+    score(a, enc, dec, x, v, y, t, correction=correction)
     print(
         "total",
         time.monotonic() - start,
@@ -143,6 +150,21 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("arch", choices=["cnn", "vit"])
     p.add_argument("--condition-only", action="store_true")
+    p.add_argument(
+        "--solver",
+        action="store_true",
+        help="Include the original one-step likelihood correction",
+    )
+    p.add_argument(
+        "--pooled-only",
+        action="store_true",
+        help="Historical pooled-only contrastive head",
+    )
+    p.add_argument(
+        "--source-regression",
+        action="store_true",
+        help="Train the feedforward encoder on known simulated sources as well",
+    )
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--epochs", type=int, default=30)
     p.add_argument("--updates", type=int, default=5000)
@@ -157,6 +179,8 @@ if __name__ == "__main__":
     )
     p.add_argument("--score", action="store_true")
     a = p.parse_args()
+    if a.solver and a.source_regression:
+        p.error("Use source regression with the feedforward estimator")
     if a.test and not a.score:
         p.error("--test requires --score")
     a.lr = a.lr or (0.001 if a.arch == "vit" else 0.002)

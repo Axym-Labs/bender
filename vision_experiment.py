@@ -65,9 +65,29 @@ def channels(m):
     return m.to("cuda", memory_format=torch.channels_last)
 
 
+def source_regression(encoder, generated, source):
+    """Fit the recognition network to simulated pairs from a fixed generator."""
+    # Use batch statistics without moving the real-data inference buffers.
+    layers = [
+        m
+        for m in encoder.modules()
+        if isinstance(m, (torch.nn.BatchNorm1d, torch.nn.BatchNorm2d))
+        and m.track_running_stats
+    ]
+    try:
+        for m in layers:
+            m.track_running_stats = False
+        estimated = encoder(generated.detach())[0]
+    finally:
+        for m in layers:
+            m.track_running_stats = True
+    return 0.5 * (estimated.float() - source.detach()).square().mean()
+
+
 def train(a, x, enc, dec, *, correction=None):
     x = x.contiguous(memory_format=torch.channels_last).bfloat16()
-    head = channels(comparison.Heads(enc))
+    pooled_only = getattr(a, "pooled_only", False) or getattr(a, "legacy_gelu", False)
+    head = channels(comparison.Heads(enc, pooled_only=pooled_only))
     if getattr(a, "legacy_gelu", False):
         comparison.legacy_gelu(head)
     critic = channels(comparison.Disc(x.size(-1)))
@@ -98,8 +118,13 @@ def train(a, x, enc, dec, *, correction=None):
             z, _ = enc(images)
             if correction is not None:
                 z = correction(dec, z, images)
-            p = head(z[:, : enc.global_dim])
+            p = head(z)
             pred = dec(z[:n])
+            calibration = (
+                source_regression(enc, pred, z[:n])
+                if getattr(a, "source_regression", False)
+                else 0.0
+            )
             dopt.zero_grad(set_to_none=True)
             logits = critic(
                 torch.cat([u, pred.detach()]).contiguous(
@@ -120,7 +145,7 @@ def train(a, x, enc, dec, *, correction=None):
         critic.requires_grad_(True)
         rec = (pred - u).abs().mean()
         pair = nce(p, 0.15)
-        loss = rec + 0.32 * pair + adv * gl
+        loss = rec + 0.32 * pair + adv * gl + calibration
         loss.backward()
         opt.step()
         return torch.stack([rec, pair, dl, gl]).detach()
@@ -163,6 +188,8 @@ def train(a, x, enc, dec, *, correction=None):
                     "arch": getattr(a, "arch", "vit"),
                     "condition_only": getattr(a, "condition_only", False),
                     "correction": correction is not None,
+                    "pooled_only": pooled_only,
+                    "source_regression": getattr(a, "source_regression", False),
                     "activation": "gelu"
                     if getattr(a, "legacy_gelu", False)
                     else "relu",
@@ -230,7 +257,12 @@ if __name__ == "__main__":
     p.add_argument("--lr", type=float)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--updates", type=int, default=20000)
-    p.add_argument("--legacy-gelu", action="store_true")
+    p.add_argument(
+        "--legacy-gelu",
+        action="store_true",
+        help="Reproduce GELU and the historical pooled head",
+    )
+    p.add_argument("--pooled-only", action="store_true")
     p.add_argument("--score", action="store_true")
     p.add_argument("--test", action="store_true")
     a = p.parse_args()
@@ -247,7 +279,7 @@ if __name__ == "__main__":
         state = torch.load(
             a.out.with_suffix(".pt"), map_location="cpu", weights_only=True
         )
-        if state.get("correction"):
+        if state.get("correction") or state.get("condition_only"):
             raise ValueError("Use evidence_experiment.py to evaluate a corrected model")
         if a.legacy_gelu or state.get("activation", "gelu") == "gelu":
             comparison.legacy_gelu(enc)

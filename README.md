@@ -4,6 +4,11 @@
 
 [Research update](https://axym.org/work/bender/) · [Geometry and admissible nonlinearities](GEOMETRY.md) · [Code](https://github.com/Axym-Labs/bender)
 
+The [source-coordinate model](SOURCE_BENDS.md) treats bends as
+simultaneous preferences for a shared displacement. It supports
+[feedforward estimation](#feedforward-source-bends) without an inverse.
+The released experiments below use the original special case.
+
 Suppose a low-dimensional distribution is embedded in successively larger
 spaces. Each stage adds transverse variation and bends the result while
 preserving certain linear readings. A residual decoder implements these
@@ -72,7 +77,7 @@ Distances in those two feature spaces have different units. MNIST also
 uses a Gaussian mixture for the latent modes. Set `--updates 0` to skip
 the flow. The encoder and decoder stay fixed during all evaluations.
 
-## Experimental source bends
+## Feedforward source bends
 
 [Derivation and scope](SOURCE_BENDS.md). To drop the invertibility
 constraint on the compact gradient model, use
@@ -82,25 +87,33 @@ constraint on the compact gradient model, use
 ./run.sh evaluate.py cifar100 outputs/free.pt --updates 5000 --out outputs/free-val
 ```
 
-Add `--local-steps 2` for a second correction within each block or
-`--joint-steps 1` for an extra correction through the entire generator.
+The compact `--free` model estimates the source in one feedforward pass,
+sharing scalar measurements with the generator. Add `--tied` to reuse
+the displacement weights as well, or `--bf16` for mixed precision on
+the feedforward encoder and decoder. Use `--local-steps 1`
+or `--local-steps 2` to reproduce the earlier local projection controls.
+Add `--joint-steps 1` to test an extra whole-generator correction.
 Evaluation reads the solver settings from the checkpoint.
 
-The larger models use the same architectures as the vision references
-below for the learned proposal and generator. A differentiable likelihood
-step corrects the proposal before classification, reconstruction and
-density fitting. Each command trains for 30 epochs and evaluates on
-CIFAR-100 validation with 5,000 flow updates.
+Run the conditional-attention variant for 30 epochs with 5,000 flow
+updates on CIFAR-100 validation. The first command supplies all 256
+coordinates to the training head. The second isolates the historical
+224-coordinate head. The third reproduces the earlier solver control.
 
 ```bash
-./run.sh evidence_experiment.py cnn --out outputs/source-cnn
-./run.sh evidence_experiment.py vit --out outputs/source-vit
-./run.sh evidence_experiment.py vit --condition-only --out outputs/condition
+./run.sh evidence_experiment.py vit --condition-only --out outputs/feedforward
+./run.sh evidence_experiment.py vit --condition-only --pooled-only --out outputs/pooled
+./run.sh evidence_experiment.py vit --condition-only --solver --pooled-only --out outputs/solver
 ```
 
-Add `--score` to reuse a checkpoint. Include the same attention flag
-used for training. The diagnostic JSON compares the learned proposal
-and corrected code inside that checkpoint.
+Use `--source-regression` to fit the encoder to known generated positions
+during training as an auxiliary estimation objective. This adds an encoder
+call during training and leaves inference unchanged.
+
+With direct attention or the CNN and no solver or source regression, this graph coincides
+with the matching vision autoencoder. Add `--score` to reuse a checkpoint,
+keeping the training architecture and solver flags. `--clean-moments`
+refreshes normalization buffers on 4,096 training images before scoring.
 
 ## Single blocks and synthetic controls
 
@@ -244,9 +257,12 @@ uses overlapping convolutions, learned position embeddings and two
 self-attention stages at 8×8 and 4×4 in each direction. It is a hybrid.
 The [convolutional reference](baselines/comparison.py) uses residual blocks.
 Both store 224 pooled and 32 spatial values. L1 trains the reconstruction,
-a temporary head learns to match paired views of the pooled representation,
+a temporary head learns to match paired views using all 256 coordinates,
 and an image discriminator supplies an adversarial loss on reconstructions.
-Neither auxiliary head is needed at evaluation.
+Neither auxiliary head is needed at evaluation. Use `--pooled-only` for
+the earlier 224-coordinate input. The original `--legacy-gelu` recipe
+includes that setting. The compact models and small token pilot instead
+apply a direct whitened contrastive term to the full code.
 
 The design draws on [early convolutions](https://arxiv.org/abs/2106.14881),
 [multiscale transformer generation](https://arxiv.org/abs/2102.07074),

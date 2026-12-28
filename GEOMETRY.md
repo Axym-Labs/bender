@@ -1,5 +1,7 @@
 # BENDER and the class of admissible bends
 
+The [source-coordinate derivation](SOURCE_BENDS.md) treats bends as simultaneous constraints on a shared displacement and inference as conditional estimation. It drops the exact inverse requirement. This page documents the earlier, more restrictive model used in the released experiments.
+
 ## The generative assumption
 
 Draw a low-dimensional code from a simple distribution. To increase its dimension, add transverse coordinates with small variation and embed in a larger space. Bend this space in a way that preserves a set of linear readings. Repeat. Setting each new transverse coordinate to zero gives the noiseless decoder. The encoder estimates the nearest point of each sheet in reverse order and passes its coordinates to the next block.
