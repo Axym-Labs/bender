@@ -78,6 +78,17 @@ class Paired(unittest.TestCase):
             train(g, x, 2, batch=32, objective=objective)
             self.assertTrue(torch.isfinite(g.encode(x)).all())
 
+    def test_whitening(self):
+        x = self.x.double().requires_grad_()
+        rotation = torch.linalg.qr(torch.randn(16, 16, device=dev, dtype=x.dtype)).Q
+        loss = contrast(x, whiten=True)
+        other = contrast(x @ rotation, whiten=True)
+        torch.testing.assert_close(loss, other, rtol=1e-5, atol=1e-6)
+        loss.backward()
+        self.assertTrue(torch.isfinite(x.grad).all())
+        with self.assertRaises(ValueError):
+            contrast(x[:16], whiten=True)
+
     def test_pairing_and_scale(self):
         x = self.x[:32].requires_grad_()
         loss = contrast(torch.cat([x, x]))

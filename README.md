@@ -70,7 +70,7 @@ from paired import PairedLoss
 
 # X is the fitting split, with one flattened image per row.
 forward_net.fit_block(X, pairs=views(X), strength=1.0)
-train(gradient_net, X, epochs=60, objective=PairedLoss(X, views, strength=0.16))
+train(gradient_net, X, epochs=60, objective=PairedLoss(X, views, strength=0.02, whiten=True))
 ```
 
 The forward fit chooses an orthonormal normal subspace once per block by
@@ -82,7 +82,11 @@ usual fit. Giving pairs with zero strength fixes the subspace at pooled PCA.
 
 The gradient fit reconstructs the first view and scores the partner among
 the other views using the standardized latent coordinates. Its strength is
-relative to training image variance. These strengths refer to different
+relative to training image variance. By default the loss standardizes each
+coordinate. With `whiten=True` the partner score also removes correlations
+within the batch. Use more views than latent coordinates in that case, e.g.
+256 pairs for a 256-dimensional latent. The decoder always sees the unchanged
+latent. These strengths refer to different
 objectives. Neither changes the code size or adds inference parameters.
 The four-stage comparison, controls and experimental soft paths live in
 `../foldnet-internal/01_exploration/artifacts/paired/`.

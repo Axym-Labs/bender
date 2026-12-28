@@ -15,9 +15,22 @@ def nce(v, temp=0.2):
     return F.cross_entropy(sim.fill_diagonal_(-torch.inf), (j + n // 2) % n)
 
 
-def contrast(z, temp=0.15):
-    """A fixed metric on the actual coordinates, independent of channel units."""
-    return nce(F.batch_norm(z.flatten(1), None, None, training=True), temp)
+def contrast(z, temp=0.15, *, whiten=False):
+    """Use standardized coordinates, optionally removing cross-correlations first."""
+    z = z.flatten(1)
+    if whiten:
+        # Match the forward covariance constraint inside the partner likelihood.
+        # The decoder always sees the unmodified coordinates.
+        u = z - z.mean(0)
+        if len(u) <= u.size(1):
+            raise ValueError("Whitening needs more views than latent coordinates")
+        cov = u.T @ u / len(u)
+        ridge = (1e-5 * cov.diag().mean()).clamp_min(1e-12)
+        root = torch.linalg.cholesky(
+            cov + ridge * torch.eye(len(cov), device=z.device, dtype=z.dtype)
+        )
+        z = torch.linalg.solve_triangular(root, u.T, upper=False).T
+    return nce(F.batch_norm(z, None, None, training=True), temp)
 
 
 @torch.no_grad()
@@ -67,13 +80,14 @@ class PairedLoss:
     is also the reconstruction target. Energy puts the loss in image SSE units.
     """
 
-    def __init__(self, x, views, strength, temp=0.15):
+    def __init__(self, x, views, strength, temp=0.15, *, whiten=False):
         if strength < 0 or temp <= 0:
             raise ValueError("Check pair strength and temperature")
         self.energy = x.var(0).sum().detach()
         self.views = views
         self.strength = strength
         self.temp = temp
+        self.whiten = whiten
 
     def project(self, net, x, n, progress):
         z = net.encode(x)
@@ -91,5 +105,7 @@ class PairedLoss:
         )
         loss = self.reconstruction(a, y, progress)
         if self.strength:
-            loss = loss + self.energy * self.strength * contrast(z, self.temp)
+            loss = loss + self.energy * self.strength * contrast(
+                z, self.temp, whiten=self.whiten
+            )
         return loss
