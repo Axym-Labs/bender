@@ -88,8 +88,43 @@ within the batch. Use more views than latent coordinates in that case, e.g.
 256 pairs for a 256-dimensional latent. The decoder always sees the unchanged
 latent. These strengths refer to different
 objectives. Neither changes the code size or adds inference parameters.
-The four-stage comparison, controls and experimental soft paths live in
-`../foldnet-internal/01_exploration/artifacts/paired/`.
+## Optional residual coordinates
+
+For gradient training, `ResidualSchedule` carries a fraction of each
+reconstruction residual past the deeper blocks. A learned linear shear
+mixes it into the coordinates passed inward and subtracts it on return.
+With `end=.25` this path vanishes a quarter of the way through training.
+Only the original hard sheet model is used for evaluation and saving.
+
+```python
+from baselines.gradient import train
+from baselines.residual import ResidualSchedule
+
+objective = ResidualSchedule(net, x, views, .02, whiten=True, end=.25)
+train(net, x, 60, objective=objective, extra_parameters=objective.mix)
+```
+
+For a forward-fitted block, extra straight directions can explain variation
+left after projection without adding inputs to the hinges. Supply flat
+training examples at this block's input. Choose a fixed number of extra
+directions or a price per direction in local squared-error units. The
+covariance is accumulated online with retention `decay` per batch.
+This standalone extension has a map-in, map-out API and does not change
+the block, its saved state, or the density fitted to the original code.
+
+```python
+from blocks.residual_rank import residual_rank
+
+extended, spectrum = residual_rank(block, x, extra=4, decay=.98)
+t = extended.encode(block.split(x))
+reconstruction = block.join(extended.decode(t))
+```
+
+Use `price=...` in place of `extra` to retain residual eigenvalues above
+that threshold. The experimental `price="noise"` assumes isotropic noise
+and a noise-dominated median eigenvalue. Neither condition is guaranteed.
+See `../foldnet-internal/01_exploration/artifacts/bridge/` for the
+CIFAR-100 comparison. Run `./run.sh baselines/test_residual.py` for focused checks.
 
 Run the controls after every change to the method.
 
