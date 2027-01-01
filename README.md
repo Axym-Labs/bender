@@ -154,6 +154,7 @@ during refinement. Report those runs separately.
   title = {{BENDER}: Autoencoders from Bent Sheets},
   author = {Wiest, Davide},
   year = {2026},
+  note = {Axym Labs research update},
   url = {https://axym.org/work/bender/}
 }
 ```
